@@ -10,6 +10,7 @@ import { DiscoveryStore } from "./core/discovery.js";
 import { Universe } from "./game/universe.js";
 import { createShip, FlightController } from "./game/ship.js";
 import { SurfaceWorld } from "./game/surface.js";
+import { PLANET_TYPES } from "./game/planets.js";
 import { UIManager } from "./ui/ui.js";
 
 class EndlessStarGarden {
@@ -61,12 +62,24 @@ class EndlessStarGarden {
     // Lightweight browser smoke modes make automated WebGL checks possible
     // without weakening the normal click-to-start audio flow.
     const smokeMode = new URLSearchParams(window.location.search).get("smoke");
+    const smokeBiome = new URLSearchParams(window.location.search).get("biome");
     if (smokeMode) {
       window.setTimeout(async () => {
         await this.start("AUTOMATED-SMOKE-TEST", true);
         if (smokeMode === "surface") {
           const home = this.universe.planets.find((object) => object.userData.planet.id === "planet:0:0:0");
-          if (home) await this.land(home.userData.planet);
+          if (home) {
+            if (smokeBiome && PLANET_TYPES[smokeBiome]) {
+              const config = PLANET_TYPES[smokeBiome];
+              Object.assign(home.userData.planet, {
+                type: smokeBiome,
+                typeLabel: config.label,
+                colors: config.colors,
+                atmosphere: config.atmosphere
+              });
+            }
+            await this.land(home.userData.planet);
+          }
         } else if (smokeMode === "index" || smokeMode === "index-species") {
           const home = this.universe.planets.find((object) => object.userData.planet.id === "planet:0:0:0");
           if (home) {
@@ -273,7 +286,11 @@ class EndlessStarGarden {
       }
       this.ui.updateIndexCounts();
     } else {
-      this.ui.showScan({ title: flora.name, body: flora.description, tags: ["flora", this.surface.planet.type, "local specimen"] });
+      this.ui.showScan({
+        title: flora.name,
+        body: flora.description,
+        tags: flora.tags || [flora.archetype || "flora", flora.rarity || this.surface.planet.type, "local specimen"]
+      });
     }
   }
 

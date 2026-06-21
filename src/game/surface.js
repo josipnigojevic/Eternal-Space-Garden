@@ -1,6 +1,7 @@
 import * as THREE from "three";
-import { fbm2D, intRange, pick, range, rngFrom } from "../core/random.js";
+import { fbm2D, intRange, range, rngFrom } from "../core/random.js";
 import { createCreature, updateCreature } from "./species.js";
+import { createFloraField, updateFloraField } from "./flora.js";
 import { disposeObject } from "./dispose.js";
 
 const SURFACE_SIZE = 1400;
@@ -18,6 +19,8 @@ export class SurfaceWorld {
     this.creatures = [];
     this.scannables = [];
     this.obstacles = [];
+    this.floraAnimated = [];
+    this.floraStats = null;
     this.yaw = 0;
     this.pitch = -0.08;
     this.speed = 0;
@@ -127,69 +130,16 @@ export class SurfaceWorld {
   }
 
   buildFlora() {
-    const count = this.planet.type === "gas" ? 12 : 75;
-    for (let i = 0; i < count; i += 1) {
-      const nearby = i < 14;
-      const angle = (i / 14) * Math.PI * 2 + range(this.rng, -0.14, 0.14);
-      const closeRadius = range(this.rng, 30, 78);
-      const x = nearby ? Math.cos(angle) * closeRadius : range(this.rng, -SURFACE_SIZE * 0.44, SURFACE_SIZE * 0.44);
-      const z = nearby ? Math.sin(angle) * closeRadius : range(this.rng, -SURFACE_SIZE * 0.44, SURFACE_SIZE * 0.44);
-      if (Math.hypot(x, z) < 28) continue;
-      const y = this.heightAt(x, z);
-      const group = this.createFloraObject(i);
-      group.position.set(x, y, z);
-      group.rotation.y = this.rng() * Math.PI * 2;
-      group.scale.setScalar(range(this.rng, 0.7, 2.2));
-      this.scene.add(group);
-      this.obstacles.push({
-        object: group,
-        radius: Math.max(1.2, group.scale.x * (crystalOrTreeRadius(group)))
-      });
-      if (i % 9 === 0) {
-        group.userData.flora = {
-          name: pick(this.rng, ["Resonant Frond", "Memory Crystal", "Nightglass Bloom", "Solar Reed", "Whisper Coral"]),
-          description: pick(this.rng, [
-            "Its branching pattern encodes the local magnetic weather.",
-            "The organism stores daylight and releases it as a low evening chord.",
-            "A mineral colony growing one translucent thought at a time."
-          ])
-        };
-        this.scannables.push(group);
-      }
-    }
-  }
-
-  createFloraObject(index) {
-    const group = new THREE.Group();
-    const crystalLike = ["crystal", "ice", "desert"].includes(this.planet.type) || index % 4 === 0;
-    const material = new THREE.MeshStandardMaterial({
-      color: crystalLike ? this.planet.colors[2] : this.planet.colors[0],
-      emissive: this.planet.colors[crystalLike ? 1 : 2],
-      emissiveIntensity: crystalLike ? 0.42 : 0.18,
-      roughness: crystalLike ? 0.23 : 0.72,
-      metalness: crystalLike ? 0.34 : 0
+    const field = createFloraField({
+      planet: this.planet,
+      heightAt: (x, z) => this.heightAt(x, z),
+      surfaceSize: SURFACE_SIZE
     });
-    if (crystalLike) {
-      const pieces = intRange(this.rng, 2, 6);
-      for (let i = 0; i < pieces; i += 1) {
-        const shard = new THREE.Mesh(new THREE.ConeGeometry(range(this.rng, 0.25, 0.8), range(this.rng, 3, 11), 5), material.clone());
-        shard.position.set(range(this.rng, -1.2, 1.2), range(this.rng, 1.4, 3), range(this.rng, -1.2, 1.2));
-        shard.rotation.z = range(this.rng, -0.45, 0.45);
-        group.add(shard);
-      }
-    } else {
-      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.35, range(this.rng, 3, 9), 6), material);
-      stem.position.y = 2.5;
-      group.add(stem);
-      for (let i = 0; i < intRange(this.rng, 3, 7); i += 1) {
-        const petal = new THREE.Mesh(new THREE.SphereGeometry(range(this.rng, 0.3, 0.9), 8, 5), material.clone());
-        const angle = (i / 5) * Math.PI * 2;
-        petal.position.set(Math.cos(angle) * 1.1, range(this.rng, 4, 7), Math.sin(angle) * 1.1);
-        petal.scale.set(0.5, 1.8, 0.45);
-        group.add(petal);
-      }
-    }
-    return group;
+    this.scene.add(field.root);
+    this.scannables.push(...field.scannables);
+    this.obstacles.push(...field.obstacles);
+    this.floraAnimated.push(...field.animated);
+    this.floraStats = field.stats;
   }
 
   buildCreatures() {
@@ -313,6 +263,7 @@ export class SurfaceWorld {
     this.drone.userData.lens.scale.setScalar(1 + Math.sin(this.time * 3) * 0.08);
 
     this.creatures.forEach((creature) => updateCreature(creature, this.time, delta, this.drone.position));
+    updateFloraField(this.floraAnimated, this.time);
 
     const cameraForward = new THREE.Vector3(Math.sin(this.yaw), Math.sin(this.pitch), Math.cos(this.yaw)).normalize();
     const desired = this.drone.position.clone().addScaledVector(cameraForward, -16).add(new THREE.Vector3(0, 7, 0));
@@ -385,9 +336,6 @@ export class SurfaceWorld {
     this.creatures.length = 0;
     this.scannables.length = 0;
     this.obstacles.length = 0;
+    this.floraAnimated.length = 0;
   }
-}
-
-function crystalOrTreeRadius(group) {
-  return group.children.length > 5 ? 1.75 : 1.35;
 }
