@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { chance, intRange, pick, range, rngFrom, planetName } from "../core/random.js";
 import { generateSpecies } from "./species.js";
+import { generateSettlementData } from "./settlements.js";
 
 export const PLANET_TYPES = {
   rocky: {
@@ -116,7 +117,7 @@ export function generatePlanetData(worldSeed, chunkX, chunkY, chunkZ, index, gua
   const ringExtent = rings ? radius * 2.08 : radius * 1.08;
   const moonExtent = moonSpecs.reduce((largest, moon) => Math.max(largest, moon.orbit + moon.radius), 0);
   const systemRadius = Math.max(ringExtent, moonExtent, radius * 1.12);
-  return {
+  const planet = {
     id: `planet:${chunkX}:${chunkY}:${chunkZ}:${index}`,
     seed,
     name: guaranteed ? "Aurelia Bloom" : planetName(rng),
@@ -147,6 +148,8 @@ export function generatePlanetData(worldSeed, chunkX, chunkY, chunkZ, index, gua
     age,
     waterCoverage
   };
+  planet.settlement = generateSettlementData(planet);
+  return planet;
 }
 
 export function createPlanetMesh(data) {

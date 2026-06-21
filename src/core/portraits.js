@@ -68,6 +68,45 @@ export function speciesPortrait(species) {
   `);
 }
 
+export function settlementPortrait(settlement) {
+  const rng = rngFrom(settlement.seed, "portrait");
+  const colors = (settlement.colors || ["#243758", "#8fffe1", "#a996ff"]).map((color, index) =>
+    safeColor(color, ["#243758", "#8fffe1", "#a996ff"][index])
+  );
+  const atmosphere = safeColor(settlement.atmosphere, colors[2]);
+  const id = `c${hashString(settlement.seed).toString(16)}`;
+  const buildings = Array.from({ length: 7 }, (_, index) => {
+    const x = 36 + index * 28 + rng() * 10;
+    const height = 24 + rng() * 46;
+    const width = 11 + rng() * 13;
+    const shape = index % 3 === 0
+      ? `<path d="M${x - width} 142 L${x} ${142 - height - 15} L${x + width} 142Z" fill="${colors[index % 3]}" opacity=".8"/>`
+      : `<rect x="${x - width / 2}" y="${142 - height}" width="${width}" height="${height}" rx="${index % 2 ? width / 2 : 2}" fill="${colors[index % 3]}" opacity=".78"/>`;
+    return `${shape}<circle cx="${x}" cy="${136 - height}" r="2.2" fill="#fff" opacity=".9"/>`;
+  }).join("");
+  const figures = Array.from({ length: 4 }, (_, index) => {
+    const x = 84 + index * 24 + rng() * 8;
+    return `<circle cx="${x}" cy="133" r="3.5" fill="${atmosphere}"/><path d="M${x} 137 L${x} 151 M${x} 141 L${x - 5} 146 M${x} 141 L${x + 5} 146" stroke="${atmosphere}" stroke-width="2" stroke-linecap="round"/>`;
+  }).join("");
+  return encode(`
+    <svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 240 180">
+      <defs>
+        <linearGradient id="${id}sky" x2="0" y2="1"><stop stop-color="#050716"/><stop offset="1" stop-color="${colors[0]}" stop-opacity=".58"/></linearGradient>
+        <radialGradient id="${id}glow"><stop stop-color="${atmosphere}" stop-opacity=".38"/><stop offset="1" stop-color="${atmosphere}" stop-opacity="0"/></radialGradient>
+        <filter id="${id}blur"><feGaussianBlur stdDeviation="5"/></filter>
+      </defs>
+      <rect width="240" height="180" fill="url(#${id}sky)"/>
+      ${Array.from({ length: 18 }, () => `<circle cx="${rng() * 240}" cy="${rng() * 110}" r="${rng()}" fill="#fff" opacity=".5"/>`).join("")}
+      <circle cx="120" cy="117" r="84" fill="url(#${id}glow)" filter="url(#${id}blur)"/>
+      <path d="M0 145 Q55 128 112 144 T240 140 V180 H0Z" fill="${colors[1]}" opacity=".42"/>
+      <g opacity=".35" filter="url(#${id}blur)">${buildings}</g>
+      ${buildings}
+      <ellipse cx="120" cy="121" rx="42" ry="12" fill="none" stroke="${atmosphere}" stroke-width="2" opacity=".55"/>
+      ${figures}
+    </svg>
+  `);
+}
+
 function creatureSilhouette(type, a, b, rng) {
   const eye = `<circle cx="120" cy="84" r="4" fill="#fff"/><circle cx="121" cy="84" r="2" fill="${b}"/>`;
   const legs = (count, radius = 31) => Array.from({ length: count }, (_, i) => {

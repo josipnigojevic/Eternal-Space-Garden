@@ -2,11 +2,11 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
     <meta name="theme-color" content="#050512" />
     <title>Endless Star Garden</title>
-    <script type="module" crossorigin src="/assets/index-301a1913.js"></script>
-    <link rel="stylesheet" href="/assets/index-b39920f2.css">
+    <script type="module" crossorigin src="/assets/index-2e198ad3.js"></script>
+    <link rel="stylesheet" href="/assets/index-ce713072.css">
   </head>
   <body>
     <div id="app">
@@ -70,6 +70,30 @@
 
         <div id="crosshair"><i></i><i></i><i></i><i></i></div>
         <div class="footer-hints"><span><kbd>WASD</kbd> MOVE</span><span><kbd>SHIFT</kbd> BOOST</span><span><kbd>H</kbd> HELP</span></div>
+
+        <div id="mobile-controls" aria-label="Touch controls">
+          <div class="mobile-left-controls">
+            <div id="mobile-joystick" class="mobile-joystick glass" aria-label="Movement joystick">
+              <i></i>
+              <span id="mobile-joystick-knob"></span>
+            </div>
+            <div class="mobile-vertical">
+              <button class="mobile-action glass" data-input-code="Space" aria-label="Rise">△</button>
+              <button class="mobile-action glass" data-input-code="ControlLeft" aria-label="Descend">▽</button>
+            </div>
+          </div>
+          <div class="mobile-action-cluster">
+            <button id="mobile-scan" class="mobile-action primary glass" data-input-code="KeyE"><span>SCAN</span><i>◎</i></button>
+            <button id="mobile-context-action" class="mobile-action glass" data-input-code="KeyL"><span>LAND</span><i>↧</i></button>
+            <button id="mobile-boost" class="mobile-action glass" data-input-code="ShiftLeft"><span>BOOST</span><i>»</i></button>
+          </div>
+          <div class="mobile-utility-cluster">
+            <button id="mobile-log-button" class="mobile-action glass" aria-label="Space Index">J</button>
+            <button id="mobile-mute-button" class="mobile-action glass" aria-label="Mute">♫</button>
+            <button id="mobile-help-button" class="mobile-action glass" aria-label="Help">?</button>
+          </div>
+          <div class="mobile-look-hint">DRAG TO LOOK</div>
+        </div>
       </div>
 
       <aside id="space-index" class="index-panel glass hidden">
@@ -82,6 +106,7 @@
           <div class="index-stats">
             <div><strong id="planet-total">0</strong><span>WORLDS</span></div>
             <div><strong id="species-total">0</strong><span>LIFEFORMS</span></div>
+            <div><strong id="settlement-total">0</strong><span>SETTLEMENTS</span></div>
           </div>
         </header>
         <div class="index-layout">
@@ -89,6 +114,7 @@
             <div class="tabs">
               <button class="active" data-tab="planets">WORLDS</button>
               <button data-tab="species">LIFEFORMS</button>
+              <button data-tab="settlements">SETTLEMENTS</button>
             </div>
             <div id="index-entries" class="index-entries"></div>
           </section>
@@ -115,6 +141,11 @@
         <h3 id="scan-title"></h3>
         <p id="scan-body"></p>
         <div id="scan-tags"></div>
+      </div>
+
+      <div id="alien-subtitle" class="alien-subtitle hidden">
+        <small id="alien-speaker">UNRESOLVED TRANSMISSION</small>
+        <strong id="alien-speech"></strong>
       </div>
 
       <div id="transition" class="screen transition hidden">

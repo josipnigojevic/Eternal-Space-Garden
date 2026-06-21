@@ -142,7 +142,7 @@ const SCAN_DETAILS = [
 ];
 const RARITIES = ["common", "common", "uncommon", "uncommon", "rare", "mythic"];
 
-export function createFloraField({ planet, heightAt, surfaceSize = 1400 }) {
+export function createFloraField({ planet, heightAt, surfaceSize = 1400, exclusionZones = [] }) {
   const rng = rngFrom(planet.seed, "flora-field-v2");
   const profile = BIOME_PROFILES[planet.type] || BIOME_PROFILES.rocky;
   const root = new THREE.Group();
@@ -152,12 +152,12 @@ export function createFloraField({ planet, heightAt, surfaceSize = 1400 }) {
   const obstacles = [];
   const animated = [];
   const batches = new Map();
-  const clusterCenters = createClusterCenters(rng, profile, surfaceSize, heightAt);
+  const clusterCenters = createClusterCenters(rng, profile, surfaceSize, heightAt, exclusionZones);
   const featureCount = intRange(rng, profile.features[0], profile.features[1]);
   let placedFeatureCount = 0;
 
   for (let index = 0; index < featureCount; index += 1) {
-    const placement = featurePlacement(rng, index, profile.showcase, clusterCenters, surfaceSize, heightAt);
+    const placement = featurePlacement(rng, index, profile.showcase, clusterCenters, surfaceSize, heightAt, exclusionZones);
     if (!placement) continue;
     const archetype = index < profile.showcase ? profile.weights[index % profile.weights.length] : pick(rng, profile.weights);
     const specimenRng = rngFrom(planet.seed, "flora-specimen", index, archetype);
@@ -190,8 +190,8 @@ export function createFloraField({ planet, heightAt, surfaceSize = 1400 }) {
   }
 
   const batchCount = flushBatches(root, batches);
-  addGroundCover(root, rng, profile, resources, clusterCenters, heightAt, surfaceSize);
-  addBioluminescentDots(root, rng, profile, resources, clusterCenters, heightAt, surfaceSize);
+  addGroundCover(root, rng, profile, resources, clusterCenters, heightAt, surfaceSize, exclusionZones);
+  addBioluminescentDots(root, rng, profile, resources, clusterCenters, heightAt, surfaceSize, exclusionZones);
 
   return {
     root,
@@ -283,7 +283,7 @@ function shiftedPastel(color, hueShift, lightness) {
   return result;
 }
 
-function createClusterCenters(rng, profile, surfaceSize, heightAt) {
+function createClusterCenters(rng, profile, surfaceSize, heightAt, exclusionZones) {
   const count = intRange(rng, profile.clusters[0], profile.clusters[1]);
   const centers = [];
   for (let i = 0; i < count; i += 1) {
@@ -292,6 +292,7 @@ function createClusterCenters(rng, profile, surfaceSize, heightAt) {
     const radius = nearby ? range(rng, 42, 125) : range(rng, surfaceSize * 0.12, surfaceSize * 0.43);
     const x = nearby ? Math.sin(angle) * radius : Math.cos(angle) * radius;
     const z = nearby ? Math.cos(angle) * radius : Math.sin(angle) * radius;
+    if (insideExclusionZone(x, z, exclusionZones, 18)) continue;
     centers.push({
       x,
       z,
@@ -302,7 +303,7 @@ function createClusterCenters(rng, profile, surfaceSize, heightAt) {
   return centers;
 }
 
-function featurePlacement(rng, index, showcaseCount, centers, surfaceSize, heightAt) {
+function featurePlacement(rng, index, showcaseCount, centers, surfaceSize, heightAt, exclusionZones) {
   if (!centers.length) return null;
   let x;
   let z;
@@ -323,6 +324,7 @@ function featurePlacement(rng, index, showcaseCount, centers, surfaceSize, heigh
   x = THREE.MathUtils.clamp(x, -limit, limit);
   z = THREE.MathUtils.clamp(z, -limit, limit);
   if (Math.hypot(x, z) < 17) return null;
+  if (insideExclusionZone(x, z, exclusionZones, 4)) return null;
   const y = heightAt(x, z);
   const slope = Math.max(
     Math.abs(heightAt(x + 2.5, z) - y),
@@ -595,7 +597,7 @@ function buildFloatingLeaves({ group, rng, geometries, materials }) {
   return { collisionRadius: 0.85, estimatedHeight: height + 3, minScale: 0.72, maxScale: 1.35, animationKind: "float", animated: true };
 }
 
-function addGroundCover(root, rng, profile, resources, centers, heightAt, surfaceSize) {
+function addGroundCover(root, rng, profile, resources, centers, heightAt, surfaceSize, exclusionZones) {
   const count = intRange(rng, profile.groundCover[0], profile.groundCover[1]);
   if (!count) {
     root.add(new THREE.Group());
@@ -608,7 +610,7 @@ function addGroundCover(root, rng, profile, resources, centers, heightAt, surfac
   const quaternion = new THREE.Quaternion();
   const scale = new THREE.Vector3();
   for (let i = 0; i < count; i += 1) {
-    const position = groundCoverPlacement(rng, centers, surfaceSize, heightAt);
+    const position = groundCoverPlacement(rng, centers, surfaceSize, heightAt, exclusionZones);
     quaternion.setFromEuler(new THREE.Euler(0, rng() * Math.PI * 2, range(rng, -0.18, 0.18)));
     const height = range(rng, 0.65, 2.3);
     scale.set(range(rng, 0.55, 1.3), height, range(rng, 0.55, 1.3));
@@ -619,7 +621,7 @@ function addGroundCover(root, rng, profile, resources, centers, heightAt, surfac
   root.add(mesh);
 }
 
-function addBioluminescentDots(root, rng, profile, resources, centers, heightAt, surfaceSize) {
+function addBioluminescentDots(root, rng, profile, resources, centers, heightAt, surfaceSize, exclusionZones) {
   const count = intRange(rng, profile.glowDots[0], profile.glowDots[1]);
   if (!count) {
     root.add(new THREE.Group());
@@ -631,7 +633,7 @@ function addBioluminescentDots(root, rng, profile, resources, centers, heightAt,
   const quaternion = new THREE.Quaternion();
   const scale = new THREE.Vector3();
   for (let i = 0; i < count; i += 1) {
-    const position = groundCoverPlacement(rng, centers, surfaceSize, heightAt);
+    const position = groundCoverPlacement(rng, centers, surfaceSize, heightAt, exclusionZones);
     const size = range(rng, 0.28, 0.75);
     scale.setScalar(size);
     matrix.compose(new THREE.Vector3(position.x, position.y + range(rng, 0.12, 0.8), position.z), quaternion.identity(), scale);
@@ -641,20 +643,27 @@ function addBioluminescentDots(root, rng, profile, resources, centers, heightAt,
   root.add(mesh);
 }
 
-function groundCoverPlacement(rng, centers, surfaceSize, heightAt) {
-  const center = centers.length && rng() < 0.82 ? pick(rng, centers) : null;
-  let x;
-  let z;
-  if (center) {
-    const angle = rng() * Math.PI * 2;
-    const radius = Math.sqrt(rng()) * center.radius * range(rng, 0.72, 1.35);
-    x = center.x + Math.cos(angle) * radius;
-    z = center.z + Math.sin(angle) * radius;
-  } else {
-    x = range(rng, -surfaceSize * 0.44, surfaceSize * 0.44);
-    z = range(rng, -surfaceSize * 0.44, surfaceSize * 0.44);
+function groundCoverPlacement(rng, centers, surfaceSize, heightAt, exclusionZones) {
+  let x = 0;
+  let z = 0;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const center = centers.length && rng() < 0.82 ? pick(rng, centers) : null;
+    if (center) {
+      const angle = rng() * Math.PI * 2;
+      const radius = Math.sqrt(rng()) * center.radius * range(rng, 0.72, 1.35);
+      x = center.x + Math.cos(angle) * radius;
+      z = center.z + Math.sin(angle) * radius;
+    } else {
+      x = range(rng, -surfaceSize * 0.44, surfaceSize * 0.44);
+      z = range(rng, -surfaceSize * 0.44, surfaceSize * 0.44);
+    }
+    if (!insideExclusionZone(x, z, exclusionZones, 1.5)) break;
   }
   return { x, y: heightAt(x, z), z };
+}
+
+function insideExclusionZone(x, z, zones, padding = 0) {
+  return zones.some((zone) => Math.hypot(x - zone.x, z - zone.z) < zone.radius + padding);
 }
 
 function generateFloraData(planet, archetype, rng, specimen, scale, index) {

@@ -21,6 +21,9 @@ export class UIManager {
     this.speedMeter = document.querySelector("#speed-meter");
     this.crosshair = document.querySelector("#crosshair");
     this.footer = document.querySelector(".footer-hints");
+    this.mobileControls = document.querySelector("#mobile-controls");
+    this.mobileContextAction = document.querySelector("#mobile-context-action");
+    this.alienSubtitle = document.querySelector("#alien-subtitle");
     this.currentTab = "planets";
     this.selectedIndexId = null;
     this.scanTimer = null;
@@ -37,6 +40,9 @@ export class UIManager {
     document.querySelector("#log-button").addEventListener("click", () => this.toggleLog());
     document.querySelector("#help-button").addEventListener("click", () => this.toggleHelp());
     document.querySelector("#mute-button").addEventListener("click", () => this.onMute?.());
+    document.querySelector("#mobile-log-button").addEventListener("click", () => this.toggleLog());
+    document.querySelector("#mobile-help-button").addEventListener("click", () => this.toggleHelp());
+    document.querySelector("#mobile-mute-button").addEventListener("click", () => this.onMute?.());
     document.querySelector("#clear-save").addEventListener("click", () => {
       if (window.confirm("Clear every scanned record for this universe seed?")) this.onClear?.();
     });
@@ -68,6 +74,10 @@ export class UIManager {
 
   setMode(mode, planet = null) {
     const surface = mode === "surface";
+    this.mobileControls.classList.toggle("surface", surface);
+    this.mobileContextAction.dataset.inputCode = surface ? "KeyR" : "KeyL";
+    this.mobileContextAction.querySelector("span").textContent = surface ? "RETURN" : "LAND";
+    this.mobileContextAction.querySelector("i").textContent = surface ? "↥" : "↧";
     this.radar.classList.toggle("hidden", surface);
     this.speedMeter.classList.toggle("hidden", surface);
     this.crosshair.classList.toggle("hidden", surface);
@@ -144,7 +154,18 @@ export class UIManager {
     const controls = mode === "surface"
       ? [["WASD", "Hover across terrain"], ["Mouse drag / arrows", "Look around"], ["Shift", "Quick glide"], ["E", "Scan nearby life or flora"], ["R", "Return to ship"], ["J / Tab", "Space Index"], ["M", "Mute music"]]
       : [["W / S", "Forward and reverse thrust"], ["A / D", "Turn ship"], ["Mouse drag", "Free look and steer"], ["Space / Ctrl", "Rise and descend"], ["Shift", "Starlight boost"], ["E", "Scan nearby object"], ["L", "Land when close"], ["J / Tab", "Space Index"], ["`", "Debug telemetry"], ["M", "Mute music"]];
+    controls.push(["Touch", "Left joystick moves; drag the right side to look"]);
     document.querySelector("#help-content").innerHTML = controls.map(([key, value]) => `<div class="control-row"><b>${key}</b><span>${value}</span></div>`).join("");
+  }
+
+  showAlienSubtitle(settlement, phrase) {
+    document.querySelector("#alien-speaker").textContent = `${settlement.language} · TRANSLATION PENDING`;
+    document.querySelector("#alien-speech").textContent = phrase;
+    this.alienSubtitle.classList.remove("hidden");
+  }
+
+  hideAlienSubtitle() {
+    this.alienSubtitle.classList.add("hidden");
   }
 
   showScan({ title, body, tags = [] }) {
@@ -170,13 +191,16 @@ export class UIManager {
 
   renderIndex() {
     if (!this.store) return;
-    const { planets, species } = this.store.data;
+    const { planets, species, settlements } = this.store.data;
     document.querySelector("#planet-total").textContent = Object.keys(planets).length;
     document.querySelector("#species-total").textContent = Object.keys(species).length;
-    const entries = Object.values(this.currentTab === "planets" ? planets : species).reverse();
+    document.querySelector("#settlement-total").textContent = Object.keys(settlements).length;
+    const collection = this.currentTab === "planets" ? planets : this.currentTab === "species" ? species : settlements;
+    const entries = Object.values(collection).reverse();
     const container = document.querySelector("#index-entries");
     if (!entries.length) {
-      container.innerHTML = `<div class="empty-log">No ${this.currentTab === "planets" ? "worlds" : "lifeforms"} indexed yet.<br />Scan discoveries to preserve them here.</div>`;
+      const emptyName = this.currentTab === "planets" ? "worlds" : this.currentTab === "species" ? "lifeforms" : "settlements";
+      container.innerHTML = `<div class="empty-log">No ${emptyName} indexed yet.<br />Scan discoveries to preserve them here.</div>`;
       this.renderIndexDetail(null);
       return;
     }
@@ -186,7 +210,9 @@ export class UIManager {
     container.innerHTML = entries.map((entry) => {
       const meta = this.currentTab === "planets"
         ? `${entry.type} · ${entry.species.length} biosignature${entry.species.length === 1 ? "" : "s"}`
-        : `${entry.rarity} · ${entry.bodyType} · ${entry.planet}`;
+        : this.currentTab === "species"
+          ? `${entry.rarity} · ${entry.bodyType} · ${entry.planet}`
+          : `${entry.rarity} · ${entry.language} · ${entry.planet}`;
       return `<button class="index-card ${entry.id === this.selectedIndexId ? "active" : ""}" data-index-id="${entry.id}">
         <img src="${entry.image}" alt="" />
         <span><strong>${entry.name}</strong><small>${meta}</small></span>
@@ -213,9 +239,9 @@ export class UIManager {
         <img src="${entry.image}" alt="Procedural survey portrait of ${entry.name}" />
         <div class="index-hero-shade"></div>
         <div class="index-title">
-          <span>${this.currentTab === "planets" ? entry.typeLabel || entry.type : `${entry.rarity} lifeform`}</span>
+          <span>${this.currentTab === "planets" ? entry.typeLabel || entry.type : this.currentTab === "species" ? `${entry.rarity} lifeform` : `${entry.rarity} humanoid settlement`}</span>
           <h3>${entry.name}</h3>
-          ${this.currentTab === "species" ? `<small>FIRST RECORDED ON ${entry.planet}</small>` : ""}
+          ${this.currentTab !== "planets" ? `<small>FIRST RECORDED ON ${entry.planet}</small>` : ""}
         </div>
       </div>
       <div class="index-record">
@@ -231,6 +257,12 @@ export class UIManager {
             <p>${entry.species.join(" · ")}</p>
           </div>
         ` : ""}
+        ${entry.phrase ? `
+          <div class="associated-species">
+            <span>RECORDED LANGUAGE SAMPLE · ${entry.language}</span>
+            <p>“${entry.phrase}”<br />${entry.translation}</p>
+          </div>
+        ` : ""}
       </div>
     `;
   }
@@ -240,6 +272,7 @@ export class UIManager {
     const counts = this.store.counts();
     document.querySelector("#planet-total").textContent = counts.planets;
     document.querySelector("#species-total").textContent = counts.species;
+    document.querySelector("#settlement-total").textContent = counts.settlements;
   }
 
   toggleDebug() {
@@ -252,6 +285,7 @@ export class UIManager {
 
   setMuted(muted) {
     document.querySelector("#mute-button").textContent = muted ? "×" : "♫";
+    document.querySelector("#mobile-mute-button").textContent = muted ? "×" : "♫";
     this.toast(muted ? "Sound garden muted" : "Sound garden awakened");
   }
 

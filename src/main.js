@@ -11,6 +11,7 @@ import { Universe } from "./game/universe.js";
 import { createShip, FlightController } from "./game/ship.js";
 import { SurfaceWorld } from "./game/surface.js";
 import { PLANET_TYPES } from "./game/planets.js";
+import { generateSettlementData } from "./game/settlements.js";
 import { UIManager } from "./ui/ui.js";
 
 class EndlessStarGarden {
@@ -38,6 +39,7 @@ class EndlessStarGarden {
     this.lastRadarUpdate = -1;
     this.lastDebugUpdate = -1;
     this.lastCollisionNotice = -10;
+    this.activeSettlementSpeechId = null;
     this.seed = "";
 
     this.composer = new EffectComposer(this.renderer);
@@ -71,7 +73,7 @@ class EndlessStarGarden {
             this.universe.update(this.ship.position, frame / 60, 1 / 60);
           }
         }
-        if (smokeMode === "surface") {
+        if (smokeMode === "surface" || smokeMode === "surface-settlement") {
           const home = this.universe.planets.find((object) => object.userData.planet.isHome);
           if (home) {
             if (smokeBiome && PLANET_TYPES[smokeBiome]) {
@@ -83,16 +85,32 @@ class EndlessStarGarden {
                 atmosphere: config.atmosphere
               });
             }
+            if (smokeMode === "surface-settlement") {
+              home.userData.planet.settlement = generateSettlementData(home.userData.planet, true);
+            }
             await this.land(home.userData.planet);
+            if (smokeMode === "surface-settlement" && this.surface.settlementSystem) {
+              const settlementPosition = this.surface.settlementSystem.root.position;
+              this.surface.drone.position.set(
+                settlementPosition.x,
+                this.surface.heightAt(settlementPosition.x, settlementPosition.z) + 3.2,
+                settlementPosition.z + 24
+              );
+            }
           }
-        } else if (smokeMode === "index" || smokeMode === "index-species") {
+        } else if (smokeMode === "index" || smokeMode === "index-species" || smokeMode === "index-settlement") {
           const home = this.universe.planets.find((object) => object.userData.planet.isHome);
           if (home) {
             this.store.discoverPlanet(home.userData.planet);
             home.userData.planet.species.forEach((species) => this.store.discoverSpecies(species, home.userData.planet));
+            if (smokeMode === "index-settlement") {
+              const settlement = generateSettlementData(home.userData.planet, true);
+              this.store.discoverSettlement(settlement, home.userData.planet);
+            }
             this.ui.updateIndexCounts();
             this.ui.toggleLog();
             if (smokeMode === "index-species") document.querySelector('[data-tab="species"]').click();
+            if (smokeMode === "index-settlement") document.querySelector('[data-tab="settlements"]').click();
           }
         }
       }, 40);
@@ -201,15 +219,26 @@ class EndlessStarGarden {
 
   updateSurfaceUI() {
     const nearest = this.surface.nearest();
+    const settlementEncounter = this.surface.nearestSettlement();
+    if (settlementEncounter) {
+      if (this.activeSettlementSpeechId !== settlementEncounter.settlement.id) {
+        this.activeSettlementSpeechId = settlementEncounter.settlement.id;
+        this.ui.showAlienSubtitle(settlementEncounter.settlement, settlementEncounter.settlement.phrases[0]);
+      }
+    } else if (this.activeSettlementSpeechId) {
+      this.activeSettlementSpeechId = null;
+      this.ui.hideAlienSubtitle();
+    }
     if (!nearest) {
       this.ui.setNearby(null);
       return;
     }
     const species = nearest.object.userData.species;
     const flora = nearest.object.userData.flora;
+    const settlement = nearest.object.userData.settlement;
     this.ui.setNearby({
-      kind: species ? `${species.rarity.toUpperCase()} LIFEFORM` : "LOCAL FLORA",
-      name: species?.name || flora?.name,
+      kind: settlement ? `${settlement.rarity.toUpperCase()} HUMANOID SIGNAL` : species ? `${species.rarity.toUpperCase()} LIFEFORM` : "LOCAL FLORA",
+      name: settlement?.name || species?.name || flora?.name,
       land: false
     });
   }
@@ -280,8 +309,22 @@ class EndlessStarGarden {
     }
     const species = nearest.object.userData.species;
     const flora = nearest.object.userData.flora;
+    const settlement = nearest.object.userData.settlement;
     this.audio.sound("scan");
-    if (species) {
+    if (settlement) {
+      const fresh = this.store.discoverSettlement(settlement, this.surface.planet);
+      this.ui.showAlienSubtitle(settlement, settlement.phrases[1] || settlement.phrases[0]);
+      this.ui.showScan({
+        title: settlement.name,
+        body: `${settlement.description} “${settlement.phrases[1] || settlement.phrases[0]}” ${settlement.translation}`,
+        tags: [settlement.rarity, settlement.language, `${settlement.inhabitants} inhabitants`]
+      });
+      if (fresh) {
+        this.audio.sound("discovery");
+        this.ui.toast("Humanoid settlement preserved in the Space Index");
+      }
+      this.ui.updateIndexCounts();
+    } else if (species) {
       const fresh = this.store.discoverSpecies(species, this.surface.planet);
       this.ui.showScan({
         title: species.name,
@@ -309,6 +352,8 @@ class EndlessStarGarden {
     await this.ui.showTransition("Returning to orbital silence", () => {
       this.surface.dispose();
       this.surface = null;
+      this.activeSettlementSpeechId = null;
+      this.ui.hideAlienSubtitle();
       this.mode = "space";
       this.ship.visible = true;
       this.renderPass.scene = this.scene;

@@ -1,6 +1,6 @@
-import { planetPortrait, speciesPortrait } from "./portraits.js";
+import { planetPortrait, settlementPortrait, speciesPortrait } from "./portraits.js";
 
-const EMPTY_INDEX = () => ({ planets: {}, species: {}, version: 2 });
+const EMPTY_INDEX = () => ({ planets: {}, species: {}, settlements: {}, version: 3 });
 
 export class DiscoveryStore {
   constructor(seed) {
@@ -21,7 +21,8 @@ export class DiscoveryStore {
     const migrated = {
       planets: data.planets || {},
       species: data.species || {},
-      version: 2
+      settlements: data.settlements || {},
+      version: 3
     };
     for (const entry of Object.values(migrated.planets)) {
       entry.characteristics ||= {};
@@ -42,6 +43,10 @@ export class DiscoveryStore {
         colorA: entry.colorA,
         colorB: entry.colorB
       });
+    }
+    for (const entry of Object.values(migrated.settlements)) {
+      entry.characteristics ||= {};
+      entry.image ||= settlementPortrait(entry);
     }
     return migrated;
   }
@@ -73,7 +78,8 @@ export class DiscoveryStore {
         waterCoverage: `${planet.waterCoverage}%`,
         rings: planet.rings ? "Present" : "None",
         moons: String(planet.moons),
-        biosignatures: String(planet.species.length)
+        biosignatures: String(planet.species.length),
+        structuredSignals: planet.settlement ? "Unconfirmed surface source" : "None detected"
       }
     };
     this.save();
@@ -119,10 +125,44 @@ export class DiscoveryStore {
     return fresh;
   }
 
+  discoverSettlement(settlement, planet) {
+    const fresh = !this.data.settlements[settlement.id];
+    this.data.settlements[settlement.id] = {
+      id: settlement.id,
+      seed: settlement.seed,
+      name: settlement.name,
+      planet: planet.name,
+      language: settlement.language,
+      rarity: settlement.rarity,
+      description: settlement.description,
+      phrase: settlement.phrases[0],
+      translation: settlement.translation,
+      structures: settlement.structures,
+      inhabitants: settlement.inhabitants,
+      colors: settlement.colors,
+      atmosphere: settlement.atmosphere,
+      image: settlementPortrait(settlement),
+      characteristics: {
+        classification: "Peaceful humanoid settlement",
+        rarity: settlement.rarity,
+        homeworld: planet.name,
+        cultureLanguage: settlement.language,
+        observedPopulation: `${settlement.inhabitants} inhabitants in survey range`,
+        architecture: settlement.structures.join(", "),
+        disposition: "Mysterious, peaceful, observant",
+        translationConfidence: "Low",
+        recordedPhrase: settlement.phrases[0]
+      }
+    };
+    this.save();
+    return fresh;
+  }
+
   counts() {
     return {
       planets: Object.keys(this.data.planets).length,
-      species: Object.keys(this.data.species).length
+      species: Object.keys(this.data.species).length,
+      settlements: Object.keys(this.data.settlements).length
     };
   }
 

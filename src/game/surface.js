@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { fbm2D, intRange, range, rngFrom } from "../core/random.js";
 import { createCreature, updateCreature } from "./species.js";
 import { createFloraField, updateFloraField } from "./flora.js";
+import { createSettlement, updateSettlement } from "./settlements.js";
 import { disposeObject } from "./dispose.js";
 
 const SURFACE_SIZE = 1400;
@@ -21,6 +22,7 @@ export class SurfaceWorld {
     this.obstacles = [];
     this.floraAnimated = [];
     this.floraStats = null;
+    this.settlementSystem = null;
     this.yaw = 0;
     this.pitch = -0.08;
     this.speed = 0;
@@ -29,6 +31,7 @@ export class SurfaceWorld {
     this.buildLighting();
     this.buildSky();
     this.buildTerrain();
+    this.buildSettlement();
     this.buildFlora();
     this.buildCreatures();
     this.drone = this.buildDrone();
@@ -133,7 +136,8 @@ export class SurfaceWorld {
     const field = createFloraField({
       planet: this.planet,
       heightAt: (x, z) => this.heightAt(x, z),
-      surfaceSize: SURFACE_SIZE
+      surfaceSize: SURFACE_SIZE,
+      exclusionZones: this.settlementSystem ? [this.settlementSystem.exclusionZone] : []
     });
     this.scene.add(field.root);
     this.scannables.push(...field.scannables);
@@ -142,16 +146,37 @@ export class SurfaceWorld {
     this.floraStats = field.stats;
   }
 
+  buildSettlement() {
+    this.settlementSystem = createSettlement({
+      settlement: this.planet.settlement,
+      planet: this.planet,
+      heightAt: (x, z) => this.heightAt(x, z)
+    });
+    if (!this.settlementSystem) return;
+    this.scene.add(this.settlementSystem.root);
+    this.scannables.push(this.settlementSystem.root, ...this.settlementSystem.inhabitants);
+    this.obstacles.push(...this.settlementSystem.obstacles);
+  }
+
   buildCreatures() {
     this.planet.species.forEach((species, speciesIndex) => {
       const count = intRange(this.rng, 2, species.rarity === "mythic" ? 2 : 4);
       for (let i = 0; i < count; i += 1) {
         const creature = createCreature(species, i);
         const showcase = speciesIndex === 0 && i === 0;
-        const angle = showcase ? Math.PI / 2 : this.rng() * Math.PI * 2;
-        const radius = showcase ? 24 : range(this.rng, 40 + speciesIndex * 25, 190 + speciesIndex * 45);
-        const x = Math.cos(angle) * radius;
-        const z = Math.sin(angle) * radius;
+        let angle = showcase ? Math.PI / 2 : this.rng() * Math.PI * 2;
+        let radius = showcase ? 24 : range(this.rng, 40 + speciesIndex * 25, 190 + speciesIndex * 45);
+        let x = Math.cos(angle) * radius;
+        let z = Math.sin(angle) * radius;
+        if (this.settlementSystem) {
+          const zone = this.settlementSystem.exclusionZone;
+          for (let attempt = 0; attempt < 8 && Math.hypot(x - zone.x, z - zone.z) < zone.radius + 8; attempt += 1) {
+            angle = this.rng() * Math.PI * 2;
+            radius = range(this.rng, 45, 230);
+            x = Math.cos(angle) * radius;
+            z = Math.sin(angle) * radius;
+          }
+        }
         const y = this.heightAt(x, z);
         creature.position.set(x, y, z);
         creature.userData.baseY = y;
@@ -239,8 +264,10 @@ export class SurfaceWorld {
     const rotate = (this.input.down("ArrowLeft") ? 1 : 0) - (this.input.down("ArrowRight") ? 1 : 0);
     this.yaw += rotate * delta * 1.25;
 
-    const forwardInput = (this.input.down("KeyW", "ArrowUp") ? 1 : 0) - (this.input.down("KeyS", "ArrowDown") ? 1 : 0);
-    const strafeInput = (this.input.down("KeyD") ? 1 : 0) - (this.input.down("KeyA") ? 1 : 0);
+    const keyboardForward = (this.input.down("KeyW", "ArrowUp") ? 1 : 0) - (this.input.down("KeyS", "ArrowDown") ? 1 : 0);
+    const keyboardStrafe = (this.input.down("KeyD") ? 1 : 0) - (this.input.down("KeyA") ? 1 : 0);
+    const forwardInput = THREE.MathUtils.clamp(keyboardForward + this.input.moveY, -1, 1);
+    const strafeInput = THREE.MathUtils.clamp(keyboardStrafe + this.input.moveX, -1, 1);
     const boost = this.input.down("ShiftLeft", "ShiftRight");
     const targetSpeed = Math.hypot(forwardInput, strafeInput) * (boost ? 55 : 24);
     this.speed = THREE.MathUtils.damp(this.speed, targetSpeed, 6, delta);
@@ -264,6 +291,7 @@ export class SurfaceWorld {
 
     this.creatures.forEach((creature) => updateCreature(creature, this.time, delta, this.drone.position));
     updateFloraField(this.floraAnimated, this.time);
+    updateSettlement(this.settlementSystem, this.time);
 
     const cameraForward = new THREE.Vector3(Math.sin(this.yaw), Math.sin(this.pitch), Math.cos(this.yaw)).normalize();
     const desired = this.drone.position.clone().addScaledVector(cameraForward, -16).add(new THREE.Vector3(0, 7, 0));
@@ -281,8 +309,10 @@ export class SurfaceWorld {
   nearest(maxDistance = 26) {
     let nearest = null;
     let best = maxDistance;
+    const worldPosition = new THREE.Vector3();
     this.scannables.forEach((object) => {
-      const distance = object.position.distanceTo(this.drone.position);
+      object.getWorldPosition(worldPosition);
+      const distance = worldPosition.distanceTo(this.drone.position);
       if (distance < best) {
         nearest = { object, distance };
         best = distance;
@@ -291,12 +321,30 @@ export class SurfaceWorld {
     return nearest;
   }
 
+  nearestSettlement(maxDistance = 44) {
+    if (!this.settlementSystem) return null;
+    const worldPosition = new THREE.Vector3();
+    let nearest = null;
+    let best = maxDistance;
+    for (const object of [this.settlementSystem.root, ...this.settlementSystem.inhabitants]) {
+      object.getWorldPosition(worldPosition);
+      const distance = worldPosition.distanceTo(this.drone.position);
+      if (distance < best) {
+        nearest = { object, distance, settlement: this.settlementSystem.settlement };
+        best = distance;
+      }
+    }
+    return nearest;
+  }
+
   resolveObstacleCollisions(previousPosition) {
     const droneRadius = 2.15;
     let hit = null;
+    const obstaclePosition = new THREE.Vector3();
     for (const obstacle of this.obstacles) {
-      const dx = this.drone.position.x - obstacle.object.position.x;
-      const dz = this.drone.position.z - obstacle.object.position.z;
+      obstacle.object.getWorldPosition(obstaclePosition);
+      const dx = this.drone.position.x - obstaclePosition.x;
+      const dz = this.drone.position.z - obstaclePosition.z;
       const minimum = droneRadius + obstacle.radius;
       const distanceSq = dx * dx + dz * dz;
       if (distanceSq >= minimum * minimum) continue;
@@ -305,8 +353,8 @@ export class SurfaceWorld {
         this.drone.position.z = previousPosition.z;
       } else {
         const distance = Math.sqrt(distanceSq);
-        this.drone.position.x = obstacle.object.position.x + dx / distance * (minimum + 0.05);
-        this.drone.position.z = obstacle.object.position.z + dz / distance * (minimum + 0.05);
+        this.drone.position.x = obstaclePosition.x + dx / distance * (minimum + 0.05);
+        this.drone.position.z = obstaclePosition.z + dz / distance * (minimum + 0.05);
       }
       this.speed *= 0.24;
       hit = obstacle;
@@ -337,5 +385,6 @@ export class SurfaceWorld {
     this.scannables.length = 0;
     this.obstacles.length = 0;
     this.floraAnimated.length = 0;
+    this.settlementSystem = null;
   }
 }

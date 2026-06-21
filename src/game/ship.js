@@ -67,10 +67,12 @@ export class FlightController {
     this.yaw += this.input.yawDelta;
     this.pitch = THREE.MathUtils.clamp(this.pitch + this.input.pitchDelta, -0.72, 0.72);
 
-    const turn = (this.input.down("KeyA", "ArrowLeft") ? 1 : 0) - (this.input.down("KeyD", "ArrowRight") ? 1 : 0);
+    const keyboardTurn = (this.input.down("KeyA", "ArrowLeft") ? 1 : 0) - (this.input.down("KeyD", "ArrowRight") ? 1 : 0);
+    const turn = THREE.MathUtils.clamp(keyboardTurn - this.input.moveX, -1, 1);
     this.yaw += turn * delta * 0.92;
 
-    const forwardInput = (this.input.down("KeyW", "ArrowUp") ? 1 : 0) - (this.input.down("KeyS", "ArrowDown") ? 1 : 0);
+    const keyboardForward = (this.input.down("KeyW", "ArrowUp") ? 1 : 0) - (this.input.down("KeyS", "ArrowDown") ? 1 : 0);
+    const forwardInput = THREE.MathUtils.clamp(keyboardForward + this.input.moveY, -1, 1);
     const verticalInput = (this.input.down("Space") ? 1 : 0) - (this.input.down("ControlLeft", "ControlRight") ? 1 : 0);
     this.boosting = this.input.down("ShiftLeft", "ShiftRight") && forwardInput > 0;
     const maxSpeed = this.boosting ? 520 : 185;

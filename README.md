@@ -94,13 +94,21 @@ continue to live in each player's browser `localStorage`.
 - `E` — scan nearby species or flora
 - `R` — return to space
 
+### Phones and tablets
+
+- Left virtual joystick — steer/thrust in space or hover on a surface
+- Drag the right side — steer the camera/look direction
+- Edge buttons — scan, land/return, boost, rise/descend, Space Index, help, and mute
+- Touch controls use responsive safe-area spacing and do not replace desktop input
+
 ## Procedural systems
 
 - Exactly the nearest 27 chunks—a 3×3×3 cube—are retained around the ship.
 - Chunk content comes from the global seed and integer X/Y/Z chunk coordinates.
-- Planet names, palettes, shaders, rings, moons, terrain, flora, and species are deterministic.
+- Planet names, palettes, shaders, rings, moons, terrain, flora, species, and rare settlements are deterministic.
 - Creatures are assembled from 24 procedural body archetypes with extensive independent trait pools and animated at runtime.
-- Scanned worlds and species, procedural portraits, and full survey characteristics are stored in the Space Index using `localStorage` per expedition seed.
+- Rare peaceful humanoid settlements generate small low-poly structures, inhabitants, and pronounceable seeded languages.
+- Scanned worlds, species, and settlements—including procedural portraits and full survey characteristics—are stored in the Space Index using `localStorage` per expedition seed.
 - Space and surface modes include collision responses for planets, asteroids, ruins, flora, and creatures.
 - Music and sound are synthesized in real time; there are no external image, music, model, or texture assets.
 
