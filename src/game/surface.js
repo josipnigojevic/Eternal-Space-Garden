@@ -236,7 +236,7 @@ export class SurfaceWorld {
     this.time += delta;
     this.yaw += this.input.yawDelta;
     this.pitch = THREE.MathUtils.clamp(this.pitch + this.input.pitchDelta, -0.35, 0.4);
-    const rotate = (this.input.down("ArrowRight") ? 1 : 0) - (this.input.down("ArrowLeft") ? 1 : 0);
+    const rotate = (this.input.down("ArrowLeft") ? 1 : 0) - (this.input.down("ArrowRight") ? 1 : 0);
     this.yaw += rotate * delta * 1.25;
 
     const forwardInput = (this.input.down("KeyW", "ArrowUp") ? 1 : 0) - (this.input.down("KeyS", "ArrowDown") ? 1 : 0);
@@ -246,7 +246,7 @@ export class SurfaceWorld {
     this.speed = THREE.MathUtils.damp(this.speed, targetSpeed, 6, delta);
 
     const forward = new THREE.Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw));
-    const right = new THREE.Vector3(forward.z, 0, -forward.x);
+    const right = new THREE.Vector3(-forward.z, 0, forward.x);
     const move = forward.multiplyScalar(forwardInput).addScaledVector(right, strafeInput);
     if (move.lengthSq()) move.normalize();
     const previousPosition = this.drone.position.clone();

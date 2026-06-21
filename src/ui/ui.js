@@ -247,7 +247,7 @@ export class UIManager {
   }
 
   updateDebug({ chunk, activeChunks, fps, seed, mode }) {
-    this.debug.innerHTML = `MODE ${mode.toUpperCase()}<br>CHUNK ${chunk.x}, ${chunk.z}<br>ACTIVE ${activeChunks} / 9<br>FPS ${fps}<br>SEED ${seed}`;
+    this.debug.innerHTML = `MODE ${mode.toUpperCase()}<br>CHUNK ${chunk.x}, ${chunk.y}, ${chunk.z}<br>ACTIVE ${activeChunks} / 27<br>FPS ${fps}<br>SEED ${seed}`;
   }
 
   setMuted(muted) {

@@ -23,7 +23,7 @@ class EndlessStarGarden {
     this.renderer.toneMappingExposure = 1.12;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
-    this.camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.1, 9000);
+    this.camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.1, 18000);
     this.scene = this.createSpaceScene();
     this.input = new InputManager(this.canvas);
     this.audio = new AudioManager();
@@ -66,8 +66,13 @@ class EndlessStarGarden {
     if (smokeMode) {
       window.setTimeout(async () => {
         await this.start("AUTOMATED-SMOKE-TEST", true);
+        if (smokeMode === "space-settled") {
+          for (let frame = 0; frame < 240; frame += 1) {
+            this.universe.update(this.ship.position, frame / 60, 1 / 60);
+          }
+        }
         if (smokeMode === "surface") {
-          const home = this.universe.planets.find((object) => object.userData.planet.id === "planet:0:0:0");
+          const home = this.universe.planets.find((object) => object.userData.planet.isHome);
           if (home) {
             if (smokeBiome && PLANET_TYPES[smokeBiome]) {
               const config = PLANET_TYPES[smokeBiome];
@@ -81,7 +86,7 @@ class EndlessStarGarden {
             await this.land(home.userData.planet);
           }
         } else if (smokeMode === "index" || smokeMode === "index-species") {
-          const home = this.universe.planets.find((object) => object.userData.planet.id === "planet:0:0:0");
+          const home = this.universe.planets.find((object) => object.userData.planet.isHome);
           if (home) {
             this.store.discoverPlanet(home.userData.planet);
             home.userData.planet.species.forEach((species) => this.store.discoverSpecies(species, home.userData.planet));
@@ -97,7 +102,7 @@ class EndlessStarGarden {
   createSpaceScene() {
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x02030b);
-    scene.fog = new THREE.FogExp2(0x03040d, 0.000065);
+    scene.fog = new THREE.FogExp2(0x03040d, 0.000042);
     scene.add(new THREE.HemisphereLight(0x8799d5, 0x090914, 1.45));
     const light = new THREE.DirectionalLight(0xffe7cf, 2.8);
     light.position.set(-600, 800, 400);
@@ -131,7 +136,7 @@ class EndlessStarGarden {
     if (!this.started || this.transitioning || this.ui.isPanelOpen()) return;
 
     if (this.mode === "space") {
-      this.flight.update(delta, (position, velocity) => this.universe.resolveCollision(position, velocity, 7));
+      this.flight.update(delta, (position, velocity) => this.universe.resolveCollision(position, velocity, 5));
       this.universe.update(this.ship.position, elapsed, delta);
       if (this.flight.lastCollision && elapsed - this.lastCollisionNotice > 1.4) {
         this.lastCollisionNotice = elapsed;
@@ -179,7 +184,10 @@ class EndlessStarGarden {
       this.ui.setNearby(null);
     }
     const chunk = this.universe.currentChunk;
-    this.ui.setLocation(`The ${this.regionName(chunk.x, chunk.z)} Expanse`, `sector ${chunk.x}, ${chunk.z} · endless drift`);
+    this.ui.setLocation(
+      `The ${this.regionName(chunk.x, chunk.y, chunk.z)} Expanse`,
+      `sector ${chunk.x}, ${chunk.y}, ${chunk.z} · three-dimensional drift`
+    );
     this.ui.setSpeed(this.flight.speed);
     if (elapsed - this.lastRadarUpdate > 0.16) {
       this.lastRadarUpdate = elapsed;
@@ -313,9 +321,9 @@ class EndlessStarGarden {
     this.transitioning = false;
   }
 
-  regionName(x, z) {
+  regionName(x, y, z) {
     const names = ["Luminous", "Velvet", "Quiet", "Orchid", "Prismatic", "Tidal", "Amber", "Singing", "Hollow", "Celadon"];
-    const index = Math.abs((x * 17 + z * 31 + this.seed.length * 7) % names.length);
+    const index = Math.abs((x * 17 + y * 23 + z * 31 + this.seed.length * 7) % names.length);
     return names[index];
   }
 

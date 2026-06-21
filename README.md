@@ -1,6 +1,6 @@
 # Endless Star Garden
 
-A calm, procedural space-exploration game built with Three.js and the Web Audio API. Every expedition seed produces a deterministic 3×3 streaming universe, distinct shader planets, surface biomes, alien species, ruins, anomalies, music, and a persistent visual Space Index.
+A calm, procedural space-exploration game built with Three.js and the Web Audio API. Every expedition seed produces a deterministic 3×3×3 streaming universe, distinct shader planets, surface biomes, alien species, ruins, anomalies, music, and a persistent visual Space Index.
 
 ## Local development
 
@@ -96,8 +96,8 @@ continue to live in each player's browser `localStorage`.
 
 ## Procedural systems
 
-- Exactly the nearest nine chunks are retained around the ship.
-- Chunk content comes from the global seed and integer chunk coordinates.
+- Exactly the nearest 27 chunks—a 3×3×3 cube—are retained around the ship.
+- Chunk content comes from the global seed and integer X/Y/Z chunk coordinates.
 - Planet names, palettes, shaders, rings, moons, terrain, flora, and species are deterministic.
 - Creatures are assembled from 24 procedural body archetypes with extensive independent trait pools and animated at runtime.
 - Scanned worlds and species, procedural portraits, and full survey characteristics are stored in the Space Index using `localStorage` per expedition seed.

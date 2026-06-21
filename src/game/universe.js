@@ -3,7 +3,12 @@ import { chance, intRange, pick, range, rngFrom } from "../core/random.js";
 import { createPlanetMesh, generatePlanetData, updatePlanetMesh } from "./planets.js";
 import { disposeObject } from "./dispose.js";
 
-export const CHUNK_SIZE = 2600;
+export const CHUNK_SIZE = 3600;
+export const ACTIVE_CHUNK_COUNT = 27;
+
+const HALF_CHUNK = CHUNK_SIZE / 2;
+const PLACEMENT_ATTEMPTS = 28;
+const MAJOR_OBJECT_GAP = 90;
 
 export class Universe {
   constructor(scene, seed) {
@@ -13,7 +18,7 @@ export class Universe {
     this.planets = [];
     this.scannables = [];
     this.colliders = [];
-    this.currentChunk = { x: Number.NaN, z: Number.NaN };
+    this.currentChunk = { x: Number.NaN, y: Number.NaN, z: Number.NaN };
     this.shared = this.createSharedMaterials();
   }
 
@@ -38,21 +43,28 @@ export class Universe {
 
   chunkFromPosition(position) {
     return {
-      x: Math.floor((position.x + CHUNK_SIZE / 2) / CHUNK_SIZE),
-      z: Math.floor((position.z + CHUNK_SIZE / 2) / CHUNK_SIZE)
+      x: Math.floor((position.x + HALF_CHUNK) / CHUNK_SIZE),
+      y: Math.floor((position.y + HALF_CHUNK) / CHUNK_SIZE),
+      z: Math.floor((position.z + HALF_CHUNK) / CHUNK_SIZE)
     };
   }
 
   update(playerPosition, time, delta) {
     const next = this.chunkFromPosition(playerPosition);
-    if (next.x !== this.currentChunk.x || next.z !== this.currentChunk.z) {
+    if (
+      next.x !== this.currentChunk.x ||
+      next.y !== this.currentChunk.y ||
+      next.z !== this.currentChunk.z
+    ) {
       this.currentChunk = next;
       this.refreshChunks();
     }
+
     for (const chunk of this.chunks.values()) {
+      this.updateChunkReveal(chunk, delta);
       chunk.planets.forEach((planet) => updatePlanetMesh(planet, time, delta));
       chunk.animated.forEach((object, index) => {
-        object.rotation.y += delta * (0.04 + index * 0.008);
+        object.rotation.y += delta * (0.035 + index * 0.007);
         object.position.y = object.userData.baseY + Math.sin(time * 0.5 + object.userData.phase) * object.userData.floatAmount;
       });
     }
@@ -60,64 +72,140 @@ export class Universe {
 
   refreshChunks() {
     const wanted = new Set();
-    for (let dz = -1; dz <= 1; dz += 1) {
-      for (let dx = -1; dx <= 1; dx += 1) {
-        const x = this.currentChunk.x + dx;
-        const z = this.currentChunk.z + dz;
-        const key = `${x},${z}`;
-        wanted.add(key);
-        if (!this.chunks.has(key)) this.createChunk(x, z);
+    for (let dy = -1; dy <= 1; dy += 1) {
+      for (let dz = -1; dz <= 1; dz += 1) {
+        for (let dx = -1; dx <= 1; dx += 1) {
+          const x = this.currentChunk.x + dx;
+          const y = this.currentChunk.y + dy;
+          const z = this.currentChunk.z + dz;
+          const key = this.chunkKey(x, y, z);
+          wanted.add(key);
+          if (!this.chunks.has(key)) this.createChunk(x, y, z);
+        }
       }
     }
+
     for (const [key, chunk] of this.chunks) {
       if (!wanted.has(key)) this.removeChunk(key, chunk);
     }
     this.rebuildObjectLists();
   }
 
-  createChunk(chunkX, chunkZ) {
-    const key = `${chunkX},${chunkZ}`;
-    const rng = rngFrom(this.seed, "chunk", chunkX, chunkZ);
+  chunkKey(x, y, z) {
+    return `${x},${y},${z}`;
+  }
+
+  createChunk(chunkX, chunkY, chunkZ) {
+    const key = this.chunkKey(chunkX, chunkY, chunkZ);
+    const rng = rngFrom(this.seed, "chunk", chunkX, chunkY, chunkZ);
     const group = new THREE.Group();
     group.name = `Chunk ${key}`;
-    group.position.set(chunkX * CHUNK_SIZE, 0, chunkZ * CHUNK_SIZE);
-    const chunk = { group, planets: [], animated: [], scannables: [], colliders: [] };
+    group.position.set(chunkX * CHUNK_SIZE, chunkY * CHUNK_SIZE, chunkZ * CHUNK_SIZE);
+    const chunk = {
+      key,
+      coords: { x: chunkX, y: chunkY, z: chunkZ },
+      group,
+      planets: [],
+      animated: [],
+      scannables: [],
+      colliders: [],
+      reserved: [],
+      revealAge: 0,
+      revealDelay: range(rng, 0.04, 0.32),
+      revealDuration: range(rng, 1.75, 2.5),
+      revealMaterials: [],
+      revealLights: [],
+      revealed: false
+    };
 
     this.createStarField(group, rng);
     this.createNebula(group, rng);
-    this.createAsteroids(group, chunk, rng, chunkX, chunkZ);
-    this.createGardenStructures(group, chunk, rng);
 
-    const isHome = chunkX === 0 && chunkZ === 0;
-    const planetCount = isHome ? 2 : intRange(rng, 0, 3);
-    for (let i = 0; i < planetCount; i += 1) {
-      let x = isHome && i === 0 ? 0 : range(rng, -CHUNK_SIZE * 0.4, CHUNK_SIZE * 0.4);
-      let z = isHome && i === 0 ? -620 : range(rng, -CHUNK_SIZE * 0.4, CHUNK_SIZE * 0.4);
-      if (i > 0 && Math.hypot(x, z) < 420) z += 620;
-      const data = generatePlanetData(this.seed, chunkX, chunkZ, i, x, z, isHome && i === 0);
-      if (isHome && i === 0) data.y = 0;
+    const isHome = chunkX === 0 && chunkY === 0 && chunkZ === 0;
+    const planetRoll = rng();
+    const planetCount = isHome ? 2 : planetRoll < 0.5 ? 0 : planetRoll < 0.9 ? 1 : 2;
+    for (let index = 0; index < planetCount; index += 1) {
+      const data = generatePlanetData(this.seed, chunkX, chunkY, chunkZ, index, isHome && index === 0);
+      const placementRadius = data.systemRadius + 65;
+      const fixed = isHome && index === 0 ? new THREE.Vector3(0, 0, -820) : null;
+      const position = this.findSafePlacement(chunk, rng, placementRadius, fixed);
+      if (!position) continue;
+
+      data.localX = position.x;
+      data.localY = position.y;
+      data.localZ = position.z;
       const planet = createPlanetMesh(data);
-      planet.position.set(data.localX, data.y, data.localZ);
+      planet.position.copy(position);
       group.add(planet);
       chunk.planets.push(planet);
       chunk.scannables.push(planet);
       chunk.colliders.push({ object: planet, radius: data.radius + 4, label: data.name, kind: "planet" });
+      for (const moon of planet.userData.moonMeshes) {
+        chunk.colliders.push({
+          object: moon.mesh,
+          radius: moon.radius + 2,
+          label: `${data.name} moon`,
+          kind: "moon"
+        });
+      }
     }
 
-    if (chance(rng, 0.22)) this.createAnomaly(group, chunk, rng, chunkX, chunkZ);
+    this.createGardenStructures(group, chunk, rng);
+    if (chance(rng, 0.09)) this.createAnomaly(group, chunk, rng, chunkX, chunkY, chunkZ);
+    this.createAsteroids(group, chunk, rng);
+
+    this.prepareChunkReveal(chunk);
     this.scene.add(group);
     this.chunks.set(key, chunk);
   }
 
+  findSafePlacement(chunk, rng, radius, fixed = null) {
+    if (fixed) {
+      if (!this.positionFitsChunk(fixed, radius) || !this.isPositionSafe(chunk.reserved, fixed, radius)) return null;
+      chunk.reserved.push({ position: fixed.clone(), radius });
+      return fixed.clone();
+    }
+
+    const limit = HALF_CHUNK - radius - MAJOR_OBJECT_GAP;
+    if (limit <= 0) return null;
+    for (let attempt = 0; attempt < PLACEMENT_ATTEMPTS; attempt += 1) {
+      const candidate = new THREE.Vector3(
+        range(rng, -limit, limit),
+        range(rng, -limit, limit),
+        range(rng, -limit, limit)
+      );
+      if (!this.isPositionSafe(chunk.reserved, candidate, radius)) continue;
+      chunk.reserved.push({ position: candidate.clone(), radius });
+      return candidate;
+    }
+    return null;
+  }
+
+  positionFitsChunk(position, radius) {
+    const limit = HALF_CHUNK - radius - MAJOR_OBJECT_GAP;
+    return Math.abs(position.x) <= limit && Math.abs(position.y) <= limit && Math.abs(position.z) <= limit;
+  }
+
+  isPositionSafe(reserved, position, radius) {
+    return reserved.every((other) =>
+      position.distanceToSquared(other.position) >= (radius + other.radius + MAJOR_OBJECT_GAP) ** 2
+    );
+  }
+
   createStarField(group, rng) {
-    const count = 440;
+    const count = 175;
     const positions = new Float32Array(count * 3);
     const colors = new Float32Array(count * 3);
-    const palette = [new THREE.Color("#ffffff"), new THREE.Color("#89dfff"), new THREE.Color("#b8a1ff"), new THREE.Color("#ffd2a3")];
+    const palette = [
+      new THREE.Color("#ffffff"),
+      new THREE.Color("#89dfff"),
+      new THREE.Color("#b8a1ff"),
+      new THREE.Color("#ffd2a3")
+    ];
     for (let i = 0; i < count; i += 1) {
-      positions[i * 3] = range(rng, -CHUNK_SIZE / 2, CHUNK_SIZE / 2);
-      positions[i * 3 + 1] = range(rng, -900, 900);
-      positions[i * 3 + 2] = range(rng, -CHUNK_SIZE / 2, CHUNK_SIZE / 2);
+      positions[i * 3] = range(rng, -HALF_CHUNK, HALF_CHUNK);
+      positions[i * 3 + 1] = range(rng, -HALF_CHUNK, HALF_CHUNK);
+      positions[i * 3 + 2] = range(rng, -HALF_CHUNK, HALF_CHUNK);
       const color = pick(rng, palette);
       colors.set([color.r, color.g, color.b], i * 3);
     }
@@ -125,11 +213,11 @@ export class Universe {
     geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
     geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
     const material = new THREE.PointsMaterial({
-      size: 3.3,
+      size: 3,
       sizeAttenuation: true,
       vertexColors: true,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.82,
       depthWrite: false,
       blending: THREE.AdditiveBlending
     });
@@ -137,20 +225,20 @@ export class Universe {
   }
 
   createNebula(group, rng) {
-    if (!chance(rng, 0.7)) return;
-    const count = 90;
+    if (!chance(rng, 0.48)) return;
+    const count = 42;
     const positions = new Float32Array(count * 3);
     const colors = new Float32Array(count * 3);
     const center = new THREE.Vector3(
-      range(rng, -800, 800),
-      range(rng, -260, 260),
-      range(rng, -800, 800)
+      range(rng, -1100, 1100),
+      range(rng, -1100, 1100),
+      range(rng, -1100, 1100)
     );
     const base = new THREE.Color().setHSL(rng(), 0.7, 0.55);
     for (let i = 0; i < count; i += 1) {
-      positions[i * 3] = center.x + range(rng, -520, 520);
-      positions[i * 3 + 1] = center.y + range(rng, -210, 210);
-      positions[i * 3 + 2] = center.z + range(rng, -520, 520);
+      positions[i * 3] = center.x + range(rng, -560, 560);
+      positions[i * 3 + 1] = center.y + range(rng, -420, 420);
+      positions[i * 3 + 2] = center.z + range(rng, -560, 560);
       const color = base.clone().offsetHSL(range(rng, -0.08, 0.08), 0, range(rng, -0.14, 0.14));
       colors.set([color.r, color.g, color.b], i * 3);
     }
@@ -158,131 +246,147 @@ export class Universe {
     geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
     geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
     const material = new THREE.PointsMaterial({
-      size: 95,
+      size: 120,
       vertexColors: true,
       transparent: true,
-      opacity: 0.035,
+      opacity: 0.028,
       depthWrite: false,
       blending: THREE.AdditiveBlending
     });
     group.add(new THREE.Points(geometry, material));
   }
 
-  createAsteroids(group, chunk, rng, chunkX, chunkZ) {
-    if (!chance(rng, 0.46)) return;
-    const count = intRange(rng, 18, 45);
+  createAsteroids(group, chunk, rng) {
+    if (!chance(rng, 0.28)) return;
+    const fieldRadius = range(rng, 330, 500);
+    const center = this.findSafePlacement(chunk, rng, fieldRadius + 45);
+    if (!center) return;
+
+    const count = intRange(rng, 9, 21);
     const geometry = new THREE.IcosahedronGeometry(1, 1);
     const material = new THREE.MeshStandardMaterial({ color: 0x343443, roughness: 0.9, metalness: 0.12 });
     const mesh = new THREE.InstancedMesh(geometry, material, count);
     const matrix = new THREE.Matrix4();
     const quaternion = new THREE.Quaternion();
     const scale = new THREE.Vector3();
-    const centerX = range(rng, -900, 900);
-    const centerZ = range(rng, -900, 900);
+    const chunkWorld = chunk.group.position;
+
     for (let i = 0; i < count; i += 1) {
-      const angle = rng() * Math.PI * 2;
-      const radius = range(rng, 120, 430);
+      const theta = rng() * Math.PI * 2;
+      const phi = range(rng, -0.62, 0.62);
+      const radius = range(rng, fieldRadius * 0.28, fieldRadius);
+      const asteroidRadius = range(rng, 4, 20);
+      const localPosition = center.clone().add(new THREE.Vector3(
+        Math.cos(theta) * Math.cos(phi) * radius,
+        Math.sin(phi) * radius * 0.72,
+        Math.sin(theta) * Math.cos(phi) * radius
+      ));
       quaternion.setFromEuler(new THREE.Euler(rng() * 3, rng() * 3, rng() * 3));
-      const asteroidRadius = range(rng, 4, 24);
       scale.setScalar(asteroidRadius);
-      const localPosition = new THREE.Vector3(
-        centerX + Math.cos(angle) * radius,
-        range(rng, -80, 80),
-        centerZ + Math.sin(angle) * radius
-      );
-      matrix.compose(
-        localPosition,
-        quaternion,
-        scale
-      );
+      matrix.compose(localPosition, quaternion, scale);
       mesh.setMatrixAt(i, matrix);
       chunk.colliders.push({
-        position: localPosition.clone().add(new THREE.Vector3(chunkX * CHUNK_SIZE, 0, chunkZ * CHUNK_SIZE)),
+        position: localPosition.clone().add(chunkWorld),
         radius: asteroidRadius * 0.82,
         label: "asteroid",
         kind: "asteroid"
       });
     }
+    mesh.instanceMatrix.needsUpdate = true;
     group.add(mesh);
   }
 
   createGardenStructures(group, chunk, rng) {
-    if (chance(rng, 0.38)) {
-      const formation = new THREE.Group();
-      formation.position.set(range(rng, -1050, 1050), range(rng, -180, 180), range(rng, -1050, 1050));
-      for (let i = 0; i < intRange(rng, 5, 13); i += 1) {
-        const crystal = new THREE.Mesh(new THREE.ConeGeometry(range(rng, 2, 7), range(rng, 16, 52), 5), this.shared.crystal.clone());
-        crystal.position.set(range(rng, -30, 30), range(rng, -12, 12), range(rng, -30, 30));
-        crystal.rotation.set(rng(), rng(), rng());
-        formation.add(crystal);
+    if (chance(rng, 0.17)) {
+      const position = this.findSafePlacement(chunk, rng, 58);
+      if (position) {
+        const formation = new THREE.Group();
+        formation.position.copy(position);
+        for (let i = 0; i < intRange(rng, 4, 9); i += 1) {
+          const crystal = new THREE.Mesh(
+            new THREE.ConeGeometry(range(rng, 2, 6), range(rng, 14, 44), 5),
+            this.shared.crystal.clone()
+          );
+          crystal.position.set(range(rng, -25, 25), range(rng, -18, 18), range(rng, -25, 25));
+          crystal.rotation.set(rng(), rng(), rng());
+          formation.add(crystal);
+        }
+        this.registerAnimated(chunk, formation, range(rng, 1, 5), rng() * Math.PI * 2);
+        chunk.colliders.push({ object: formation, radius: 34, label: "crystal formation", kind: "structure" });
+        group.add(formation);
       }
-      formation.userData.baseY = formation.position.y;
-      formation.userData.phase = rng() * 6;
-      formation.userData.floatAmount = range(rng, 1, 5);
-      chunk.animated.push(formation);
-      chunk.colliders.push({ object: formation, radius: 34, label: "crystal formation", kind: "structure" });
-      group.add(formation);
     }
 
-    if (chance(rng, 0.3)) {
-      const ruin = new THREE.Group();
-      ruin.position.set(range(rng, -1050, 1050), range(rng, -200, 200), range(rng, -1050, 1050));
-      const ringCount = intRange(rng, 2, 4);
-      for (let i = 0; i < ringCount; i += 1) {
-        const arch = new THREE.Mesh(new THREE.TorusGeometry(22 + i * 12, 1.8, 6, 28, Math.PI * 1.4), this.shared.ruin.clone());
-        arch.rotation.set(rng() * Math.PI, rng() * Math.PI, rng() * Math.PI);
-        ruin.add(arch);
+    if (chance(rng, 0.14)) {
+      const position = this.findSafePlacement(chunk, rng, 72);
+      if (position) {
+        const ruin = new THREE.Group();
+        ruin.position.copy(position);
+        const ringCount = intRange(rng, 2, 4);
+        for (let i = 0; i < ringCount; i += 1) {
+          const arch = new THREE.Mesh(
+            new THREE.TorusGeometry(20 + i * 11, 1.7, 6, 26, Math.PI * 1.4),
+            this.shared.ruin.clone()
+          );
+          arch.rotation.set(rng() * Math.PI, rng() * Math.PI, rng() * Math.PI);
+          ruin.add(arch);
+        }
+        this.registerAnimated(chunk, ruin, range(rng, 0.5, 3), rng() * Math.PI * 2);
+        chunk.colliders.push({ object: ruin, radius: 48, label: "alien ruin", kind: "structure" });
+        group.add(ruin);
       }
-      ruin.userData.baseY = ruin.position.y;
-      ruin.userData.phase = rng() * 6;
-      ruin.userData.floatAmount = range(rng, 0.5, 3);
-      chunk.animated.push(ruin);
-      chunk.colliders.push({ object: ruin, radius: 48, label: "alien ruin", kind: "structure" });
-      group.add(ruin);
     }
 
-    if (chance(rng, 0.34)) {
-      const life = new THREE.Group();
-      life.position.set(range(rng, -1050, 1050), range(rng, -120, 230), range(rng, -1050, 1050));
-      for (let i = 0; i < intRange(rng, 3, 8); i += 1) {
-        const floater = new THREE.Mesh(
-          new THREE.SphereGeometry(range(rng, 2, 6), 10, 7),
-          new THREE.MeshStandardMaterial({
-            color: new THREE.Color().setHSL(rng(), 0.75, 0.6),
-            emissive: new THREE.Color().setHSL(rng(), 0.8, 0.4),
-            emissiveIntensity: 0.7
-          })
-        );
-        floater.scale.y = range(rng, 1.5, 3.4);
-        floater.position.set(range(rng, -24, 24), range(rng, -15, 15), range(rng, -24, 24));
-        life.add(floater);
+    if (chance(rng, 0.15)) {
+      const position = this.findSafePlacement(chunk, rng, 52);
+      if (position) {
+        const life = new THREE.Group();
+        life.position.copy(position);
+        for (let i = 0; i < intRange(rng, 3, 6); i += 1) {
+          const floater = new THREE.Mesh(
+            new THREE.SphereGeometry(range(rng, 2, 5), 9, 6),
+            new THREE.MeshStandardMaterial({
+              color: new THREE.Color().setHSL(rng(), 0.75, 0.6),
+              emissive: new THREE.Color().setHSL(rng(), 0.8, 0.4),
+              emissiveIntensity: 0.7
+            })
+          );
+          floater.scale.y = range(rng, 1.5, 3.2);
+          floater.position.set(range(rng, -22, 22), range(rng, -22, 22), range(rng, -22, 22));
+          life.add(floater);
+        }
+        this.registerAnimated(chunk, life, range(rng, 7, 20), rng() * Math.PI * 2);
+        chunk.colliders.push({ object: life, radius: 30, label: "floating life colony", kind: "life" });
+        group.add(life);
       }
-      life.userData.baseY = life.position.y;
-      life.userData.phase = rng() * 6;
-      life.userData.floatAmount = range(rng, 8, 24);
-      chunk.animated.push(life);
-      chunk.colliders.push({ object: life, radius: 30, label: "floating life colony", kind: "life" });
-      group.add(life);
     }
   }
 
-  createAnomaly(group, chunk, rng, chunkX, chunkZ) {
+  registerAnimated(chunk, object, floatAmount, phase) {
+    object.userData.baseY = object.position.y;
+    object.userData.phase = phase;
+    object.userData.floatAmount = floatAmount;
+    chunk.animated.push(object);
+  }
+
+  createAnomaly(group, chunk, rng, chunkX, chunkY, chunkZ) {
+    const position = this.findSafePlacement(chunk, rng, 92);
+    if (!position) return;
     const anomaly = new THREE.Group();
     const color = new THREE.Color().setHSL(rng(), 0.85, 0.62);
     anomaly.add(
       new THREE.Mesh(
-        new THREE.TorusKnotGeometry(22, 1.4, 90, 10, 2, 5),
+        new THREE.TorusKnotGeometry(22, 1.4, 80, 9, 2, 5),
         new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.82, blending: THREE.AdditiveBlending })
       )
     );
-    const light = new THREE.PointLight(color, 5, 190, 2);
-    anomaly.add(light);
-    anomaly.position.set(range(rng, -1000, 1000), range(rng, -180, 180), range(rng, -1000, 1000));
+    anomaly.add(new THREE.PointLight(color, 5, 190, 2));
+    anomaly.position.copy(position);
     anomaly.userData.baseY = anomaly.position.y;
-    anomaly.userData.phase = rng() * 6;
+    anomaly.userData.phase = rng() * Math.PI * 2;
     anomaly.userData.floatAmount = 8;
     anomaly.userData.anomaly = {
-      id: `anomaly:${chunkX}:${chunkZ}`,
+      id: `anomaly:${chunkX}:${chunkY}:${chunkZ}`,
       name: pick(rng, ["Quiet Singularity", "Violet Memory", "Lattice Door", "Unfinished Star", "Chronicle Bloom"]),
       scan: pick(rng, [
         "A folded pocket of spacetime emitting a chord with no measurable source.",
@@ -292,13 +396,83 @@ export class Universe {
     };
     chunk.animated.push(anomaly);
     chunk.scannables.push(anomaly);
+    chunk.colliders.push({ object: anomaly, radius: 42, label: anomaly.userData.anomaly.name, kind: "anomaly" });
     group.add(anomaly);
+  }
+
+  prepareChunkReveal(chunk) {
+    const materials = new Map();
+    chunk.group.traverse((object) => {
+      if (object.isLight) {
+        chunk.revealLights.push({ light: object, intensity: object.intensity });
+        object.intensity = 0;
+      }
+      const objectMaterials = Array.isArray(object.material) ? object.material : [object.material];
+      for (const material of objectMaterials) {
+        if (!material || materials.has(material.uuid)) continue;
+        if (material.uniforms?.reveal) {
+          material.uniforms.reveal.value = 0;
+          materials.set(material.uuid, { material, shader: true });
+        } else {
+          const entry = {
+            material,
+            shader: false,
+            opacity: material.opacity,
+            transparent: material.transparent,
+            depthWrite: material.depthWrite
+          };
+          material.transparent = true;
+          material.opacity = 0;
+          materials.set(material.uuid, entry);
+        }
+      }
+    });
+    chunk.revealMaterials = [...materials.values()];
+  }
+
+  updateChunkReveal(chunk, delta) {
+    if (chunk.revealed) return;
+    chunk.revealAge += delta;
+    const raw = THREE.MathUtils.clamp(
+      (chunk.revealAge - chunk.revealDelay) / chunk.revealDuration,
+      0,
+      1
+    );
+    const reveal = raw * raw * (3 - 2 * raw);
+    for (const entry of chunk.revealMaterials) {
+      if (entry.shader) entry.material.uniforms.reveal.value = reveal;
+      else entry.material.opacity = entry.opacity * reveal;
+    }
+    for (const entry of chunk.revealLights) entry.light.intensity = entry.intensity * reveal;
+
+    if (raw < 1) return;
+    for (const entry of chunk.revealMaterials) {
+      if (entry.shader) {
+        entry.material.uniforms.reveal.value = 1;
+        if (entry.material.userData.opaqueAfterReveal) {
+          entry.material.transparent = false;
+          entry.material.needsUpdate = true;
+        }
+      } else {
+        entry.material.opacity = entry.opacity;
+        entry.material.transparent = entry.transparent;
+        entry.material.depthWrite = entry.depthWrite;
+        entry.material.needsUpdate = true;
+      }
+    }
+    for (const entry of chunk.revealLights) entry.light.intensity = entry.intensity;
+    chunk.revealMaterials.length = 0;
+    chunk.revealLights.length = 0;
+    chunk.revealed = true;
   }
 
   removeChunk(key, chunk) {
     chunk.planets.length = 0;
     chunk.scannables.length = 0;
     chunk.colliders.length = 0;
+    chunk.reserved.length = 0;
+    chunk.revealMaterials.length = 0;
+    chunk.revealLights.length = 0;
     disposeObject(chunk.group);
     this.chunks.delete(key);
   }
@@ -314,7 +488,7 @@ export class Universe {
     }
   }
 
-  resolveCollision(position, velocity, playerRadius = 7) {
+  resolveCollision(position, velocity, playerRadius = 5) {
     const center = new THREE.Vector3();
     let collision = null;
     for (const collider of this.colliders) {
