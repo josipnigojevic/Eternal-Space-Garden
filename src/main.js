@@ -1,0 +1,321 @@
+import * as THREE from "three";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import "./styles.css";
+import { InputManager } from "./core/input.js";
+import { AudioManager } from "./core/audio.js";
+import { DiscoveryStore } from "./core/discovery.js";
+import { Universe } from "./game/universe.js";
+import { createShip, FlightController } from "./game/ship.js";
+import { SurfaceWorld } from "./game/surface.js";
+import { UIManager } from "./ui/ui.js";
+
+class EndlessStarGarden {
+  constructor() {
+    this.canvas = document.querySelector("#game-canvas");
+    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, powerPreference: "high-performance" });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.6));
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+    this.camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.1, 9000);
+    this.scene = this.createSpaceScene();
+    this.input = new InputManager(this.canvas);
+    this.audio = new AudioManager();
+    this.ui = new UIManager();
+    this.clock = new THREE.Clock();
+    this.started = false;
+    this.transitioning = false;
+    this.mode = "space";
+    this.surface = null;
+    this.frameTimes = [];
+    this.lastBoostSound = 0;
+    this.lastRadarUpdate = -1;
+    this.lastDebugUpdate = -1;
+    this.seed = "";
+
+    this.composer = new EffectComposer(this.renderer);
+    this.renderPass = new RenderPass(this.scene, this.camera);
+    this.composer.addPass(this.renderPass);
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.85, 0.7, 0.72);
+    this.composer.addPass(this.bloom);
+    this.composer.addPass(new OutputPass());
+
+    this.ui.onStart = (seed) => this.start(seed);
+    this.ui.onMute = () => this.ui.setMuted(this.audio.toggleMute());
+    this.ui.onClear = () => {
+      this.store.clear();
+      this.ui.renderLog();
+      this.ui.updateObjective();
+      this.ui.toast("Expedition archive cleared");
+    };
+
+    window.addEventListener("resize", () => this.resize());
+    this.animate();
+
+    // Lightweight browser smoke modes make automated WebGL checks possible
+    // without weakening the normal click-to-start audio flow.
+    const smokeMode = new URLSearchParams(window.location.search).get("smoke");
+    if (smokeMode) {
+      window.setTimeout(async () => {
+        await this.start("AUTOMATED-SMOKE-TEST", true);
+        if (smokeMode === "surface") {
+          const home = this.universe.planets.find((object) => object.userData.planet.id === "planet:0:0:0");
+          if (home) await this.land(home.userData.planet);
+        }
+      }, 40);
+    }
+  }
+
+  createSpaceScene() {
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x02030b);
+    scene.fog = new THREE.FogExp2(0x03040d, 0.000065);
+    scene.add(new THREE.HemisphereLight(0x8799d5, 0x090914, 1.45));
+    const light = new THREE.DirectionalLight(0xffe7cf, 2.8);
+    light.position.set(-600, 800, 400);
+    scene.add(light);
+    const violet = new THREE.PointLight(0x6b4dff, 6, 2400, 1.3);
+    violet.position.set(900, 120, -900);
+    scene.add(violet);
+    return scene;
+  }
+
+  async start(seed, silent = false) {
+    if (this.started) return;
+    this.started = true;
+    this.seed = seed;
+    if (!silent) await this.audio.start();
+    this.store = new DiscoveryStore(seed);
+    this.universe = new Universe(this.scene, seed);
+    this.ship = createShip();
+    this.ship.position.set(0, 20, 0);
+    this.scene.add(this.ship);
+    this.flight = new FlightController(this.ship, this.camera, this.input);
+    this.camera.position.set(0, 34, 42);
+    this.universe.update(this.ship.position, 0, 0);
+    this.ui.start(seed, this.store);
+    this.ui.setMode("space");
+    this.audio.setMood("space");
+  }
+
+  update(delta, elapsed) {
+    this.handleGlobalInput();
+    if (!this.started || this.transitioning || this.ui.isPanelOpen()) return;
+
+    if (this.mode === "space") {
+      this.flight.update(delta);
+      this.universe.update(this.ship.position, elapsed, delta);
+      this.updateSpaceUI(elapsed);
+      if (this.flight.boosting && elapsed - this.lastBoostSound > 1.25) {
+        this.audio.sound("boost");
+        this.lastBoostSound = elapsed;
+      }
+      if (this.input.consume("KeyE")) this.scanSpace();
+      if (this.input.consume("KeyL")) this.tryLand();
+    } else {
+      this.surface.update(delta);
+      this.updateSurfaceUI();
+      if (this.input.consume("KeyE")) this.scanSurface();
+      if (this.input.consume("KeyR")) this.returnToSpace();
+    }
+  }
+
+  handleGlobalInput() {
+    if (!this.started) return;
+    if (this.input.consume("KeyJ") || this.input.consume("Tab")) this.ui.toggleLog();
+    if (this.input.consume("KeyH")) this.ui.toggleHelp();
+    if (this.input.consume("KeyM")) this.ui.setMuted(this.audio.toggleMute());
+    if (this.input.consume("Backquote")) this.ui.toggleDebug();
+    if (this.input.consume("Escape")) this.ui.closePanels();
+  }
+
+  updateSpaceUI(elapsed) {
+    const nearest = this.universe.nearest(this.ship.position, 360);
+    if (nearest) {
+      const planet = nearest.object.userData.planet;
+      const anomaly = nearest.object.userData.anomaly;
+      this.ui.setNearby({
+        kind: planet ? planet.typeLabel.toUpperCase() : "RARE ANOMALY",
+        name: planet ? planet.name : anomaly.name,
+        land: Boolean(planet && nearest.distance < 105)
+      });
+    } else {
+      this.ui.setNearby(null);
+    }
+    const chunk = this.universe.currentChunk;
+    this.ui.setLocation(`The ${this.regionName(chunk.x, chunk.z)} Expanse`, `sector ${chunk.x}, ${chunk.z} · endless drift`);
+    this.ui.setSpeed(this.flight.speed);
+    if (elapsed - this.lastRadarUpdate > 0.16) {
+      this.lastRadarUpdate = elapsed;
+      this.ui.setRadar(this.universe.scannables.map((object) => {
+        const worldPosition = new THREE.Vector3();
+        object.getWorldPosition(worldPosition);
+        return { worldPosition, planet: object.userData.planet };
+      }), this.ship.position);
+    }
+  }
+
+  updateSurfaceUI() {
+    const nearest = this.surface.nearest();
+    if (!nearest) {
+      this.ui.setNearby(null);
+      return;
+    }
+    const species = nearest.object.userData.species;
+    const flora = nearest.object.userData.flora;
+    this.ui.setNearby({
+      kind: species ? `${species.rarity.toUpperCase()} LIFEFORM` : "LOCAL FLORA",
+      name: species?.name || flora?.name,
+      land: false
+    });
+  }
+
+  scanSpace() {
+    const nearest = this.universe.nearest(this.ship.position, 320);
+    if (!nearest) {
+      this.ui.toast("No coherent signal within scanner range");
+      return;
+    }
+    const planet = nearest.object.userData.planet;
+    const anomaly = nearest.object.userData.anomaly;
+    this.audio.sound("scan");
+    if (planet) {
+      const fresh = this.store.discoverPlanet(planet);
+      this.ui.showScan({
+        title: planet.name,
+        body: planet.scan,
+        tags: [planet.typeLabel, `${planet.temperature}°C`, `${planet.gravity}g`, `${planet.species.length} biosignatures`]
+      });
+      if (fresh) {
+        this.audio.sound("discovery");
+        this.ui.toast("New world added to the archive");
+      }
+      this.ui.updateObjective();
+    } else {
+      this.ui.showScan({ title: anomaly.name, body: anomaly.scan, tags: ["rare anomaly", "unresolved", "nonlocal"] });
+    }
+  }
+
+  tryLand() {
+    const nearest = this.universe.nearest(this.ship.position, 110, true);
+    if (!nearest) {
+      this.ui.toast("Move closer to a planetary atmosphere");
+      return;
+    }
+    const planet = nearest.object.userData.planet;
+    if (planet.type === "gas") {
+      this.ui.toast("No stable surface found. Orbital scan only.");
+      return;
+    }
+    this.land(planet);
+  }
+
+  async land(planet) {
+    if (this.transitioning) return;
+    this.transitioning = true;
+    this.audio.sound("land");
+    await this.ui.showTransition(`Descending to ${planet.name}`, () => {
+      this.surface = new SurfaceWorld(planet, this.camera, this.input);
+      this.mode = "surface";
+      this.ship.visible = false;
+      this.renderPass.scene = this.surface.scene;
+      this.renderer.toneMappingExposure = 0.86;
+      this.bloom.strength = 0.62;
+      this.ui.setMode("surface", planet);
+      this.ui.setNearby(null);
+      this.audio.setMood(planet.type);
+    });
+    this.transitioning = false;
+  }
+
+  scanSurface() {
+    const nearest = this.surface.nearest(27);
+    if (!nearest) {
+      this.ui.toast("Move closer to a lifeform or unusual flora");
+      return;
+    }
+    const species = nearest.object.userData.species;
+    const flora = nearest.object.userData.flora;
+    this.audio.sound("scan");
+    if (species) {
+      const fresh = this.store.discoverSpecies(species, this.surface.planet);
+      this.ui.showScan({
+        title: species.name,
+        body: species.description,
+        tags: [species.rarity, species.bodyType, species.habitat]
+      });
+      if (fresh) {
+        this.audio.sound("discovery");
+        this.ui.toast("New species added to the archive");
+      }
+      this.ui.updateObjective();
+    } else {
+      this.ui.showScan({ title: flora.name, body: flora.description, tags: ["flora", this.surface.planet.type, "local specimen"] });
+    }
+  }
+
+  async returnToSpace() {
+    if (this.transitioning) return;
+    this.transitioning = true;
+    this.audio.sound("return");
+    await this.ui.showTransition("Returning to orbital silence", () => {
+      this.surface.dispose();
+      this.surface = null;
+      this.mode = "space";
+      this.ship.visible = true;
+      this.renderPass.scene = this.scene;
+      this.renderer.toneMappingExposure = 1.12;
+      this.bloom.strength = 0.85;
+      this.camera.position.copy(this.ship.position).add(new THREE.Vector3(0, 20, 40));
+      this.ui.setMode("space");
+      this.audio.setMood("space");
+    });
+    this.transitioning = false;
+  }
+
+  regionName(x, z) {
+    const names = ["Luminous", "Velvet", "Quiet", "Orchid", "Prismatic", "Tidal", "Amber", "Singing", "Hollow", "Celadon"];
+    const index = Math.abs((x * 17 + z * 31 + this.seed.length * 7) % names.length);
+    return names[index];
+  }
+
+  resize() {
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(width, height);
+    this.composer.setSize(width, height);
+  }
+
+  animate() {
+    requestAnimationFrame(() => this.animate());
+    const delta = Math.min(this.clock.getDelta(), 0.05);
+    const elapsed = this.clock.elapsedTime;
+    this.update(delta, elapsed);
+
+    const now = performance.now();
+    this.frameTimes.push(now);
+    while (this.frameTimes.length && this.frameTimes[0] < now - 1000) this.frameTimes.shift();
+    if (this.started && elapsed - this.lastDebugUpdate > 0.25) {
+      this.lastDebugUpdate = elapsed;
+      this.ui.updateDebug({
+        chunk: this.universe.currentChunk,
+        activeChunks: this.universe.chunks.size,
+        fps: this.frameTimes.length,
+        seed: this.seed,
+        mode: this.mode
+      });
+    }
+
+    this.composer.render();
+    this.input.endFrame();
+  }
+}
+
+new EndlessStarGarden();

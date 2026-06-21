@@ -1,0 +1,241 @@
+import * as THREE from "three";
+import { chance, intRange, pick, range, rngFrom, planetName } from "../core/random.js";
+import { generateSpecies } from "./species.js";
+
+export const PLANET_TYPES = {
+  rocky: {
+    label: "Rocky World",
+    colors: ["#8f6757", "#3a2427", "#d7a76e"],
+    atmosphere: "#d7a58c",
+    words: ["tectonic choirs", "iron mesas", "fossilized lightning"]
+  },
+  ice: {
+    label: "Ice World",
+    colors: ["#c9f4ff", "#487fab", "#eafcff"],
+    atmosphere: "#8be7ff",
+    words: ["glass glaciers", "blue crevasses", "cryovolcanic mist"]
+  },
+  jungle: {
+    label: "Jungle World",
+    colors: ["#1c563b", "#77d44e", "#d4ff80"],
+    atmosphere: "#78ffad",
+    words: ["canopy oceans", "walking forests", "pollen auroras"]
+  },
+  ocean: {
+    label: "Ocean World",
+    colors: ["#083b63", "#1693a5", "#8fffe1"],
+    atmosphere: "#4fe9ff",
+    words: ["endless tides", "luminous reefs", "storm pearls"]
+  },
+  crystal: {
+    label: "Crystal World",
+    colors: ["#37246b", "#a164ff", "#f2b8ff"],
+    atmosphere: "#d091ff",
+    words: ["singing geodes", "prismatic fields", "quartz storms"]
+  },
+  desert: {
+    label: "Desert World",
+    colors: ["#8f431f", "#d98c3c", "#ffd086"],
+    atmosphere: "#ffb05e",
+    words: ["migrating dunes", "opal salt flats", "buried gardens"]
+  },
+  toxic: {
+    label: "Toxic Glow World",
+    colors: ["#172e25", "#53df45", "#d2ff35"],
+    atmosphere: "#8eff4c",
+    words: ["acid rainbows", "phosphor swamps", "volatile bloom"]
+  },
+  gas: {
+    label: "Gas Giant",
+    colors: ["#6b407c", "#d886ad", "#ffc98f"],
+    atmosphere: "#f2a9ff",
+    words: ["silken storms", "floating seas", "diamond weather"]
+  }
+};
+
+const TYPE_KEYS = Object.keys(PLANET_TYPES);
+
+export function generatePlanetData(worldSeed, chunkX, chunkZ, index, localX, localZ, guaranteed = false) {
+  const seed = `${worldSeed}:${chunkX}:${chunkZ}:planet:${index}`;
+  const rng = rngFrom(seed);
+  const type = guaranteed ? "jungle" : pick(rng, TYPE_KEYS);
+  const config = PLANET_TYPES[type];
+  const radius = type === "gas" ? range(rng, 150, 205) : range(rng, 80, 145);
+  const speciesCount = type === "gas" ? intRange(rng, 0, 1) : intRange(rng, 1, 3);
+  const species = generateSpecies(seed, speciesCount);
+  const descriptor = pick(rng, config.words);
+  return {
+    id: `planet:${chunkX}:${chunkZ}:${index}`,
+    seed,
+    name: guaranteed ? "Aurelia Bloom" : planetName(rng),
+    type,
+    typeLabel: config.label,
+    radius,
+    localX,
+    localZ,
+    y: range(rng, -100, 130),
+    rotationSpeed: range(rng, 0.007, 0.025) * (chance(rng, 0.15) ? -1 : 1),
+    colors: config.colors,
+    atmosphere: config.atmosphere,
+    rings: type === "gas" || chance(rng, 0.26),
+    moons: type === "gas" ? intRange(rng, 1, 3) : intRange(rng, 0, 2),
+    species,
+    scan: `${config.label} with ${descriptor}. Atmospheric models suggest ${speciesCount ? `${speciesCount} stable biosignature${speciesCount > 1 ? "s" : ""}` : "no confirmed surface biosphere"}.`,
+    temperature: Math.round(range(rng, type === "ice" ? -170 : type === "toxic" ? 65 : -20, type === "desert" ? 90 : 48)),
+    gravity: range(rng, 0.35, 2.3).toFixed(2)
+  };
+}
+
+export function createPlanetMesh(data) {
+  const group = new THREE.Group();
+  group.userData.planet = data;
+  const colors = data.colors.map((color) => new THREE.Color(color));
+  const seedFloat = (rngFrom(data.seed, "shader")() * 1000) % 100;
+  const geometry = new THREE.SphereGeometry(data.radius, 48, 32);
+  const material = new THREE.ShaderMaterial({
+    uniforms: {
+      time: { value: 0 },
+      colorA: { value: colors[0] },
+      colorB: { value: colors[1] },
+      colorC: { value: colors[2] },
+      seed: { value: seedFloat },
+      gas: { value: data.type === "gas" ? 1 : 0 },
+      crystal: { value: data.type === "crystal" ? 1 : 0 },
+      toxic: { value: data.type === "toxic" ? 1 : 0 }
+    },
+    vertexShader: `
+      varying vec3 vNormalW;
+      varying vec3 vPosition;
+      uniform float seed;
+      uniform float crystal;
+      void main() {
+        vNormalW = normalize(normalMatrix * normal);
+        vec3 p = position;
+        float ridges = sin(p.x * .035 + seed) * sin(p.y * .028 - seed) * sin(p.z * .033);
+        p += normal * ridges * (1.8 + crystal * 3.2);
+        vPosition = p;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+      }
+    `,
+    fragmentShader: `
+      varying vec3 vNormalW;
+      varying vec3 vPosition;
+      uniform vec3 colorA;
+      uniform vec3 colorB;
+      uniform vec3 colorC;
+      uniform float time;
+      uniform float seed;
+      uniform float gas;
+      uniform float crystal;
+      uniform float toxic;
+      float pattern(vec3 p) {
+        float a = sin(p.x * .052 + sin(p.z * .031 + seed));
+        float b = sin(p.y * (.045 + gas * .045) + seed + sin(p.x * .017));
+        float c = sin((p.x + p.y + p.z) * .022 - seed);
+        return (a + b + c) / 3.0 * .5 + .5;
+      }
+      void main() {
+        float n = pattern(vPosition);
+        float bands = sin(vPosition.y * (.07 + gas * .11) + seed) * .5 + .5;
+        n = mix(n, bands, gas * .78);
+        vec3 color = mix(colorA, colorB, smoothstep(.18, .72, n));
+        color = mix(color, colorC, smoothstep(.72, .96, n));
+        float fresnel = pow(1.0 - max(dot(normalize(vNormalW), vec3(0.,0.,1.)), 0.0), 2.0);
+        color += colorC * fresnel * .12;
+        color += toxic * colorC * (sin(time * 1.4 + n * 10.0) * .03 + .05);
+        color += crystal * pow(max(dot(vNormalW, normalize(vec3(.3,.8,.4))), 0.0), 8.0) * colorC;
+        gl_FragColor = vec4(color, 1.0);
+      }
+    `
+  });
+  const planet = new THREE.Mesh(geometry, material);
+  planet.userData.shader = material;
+  group.add(planet);
+
+  const atmosphere = new THREE.Mesh(
+    new THREE.SphereGeometry(data.radius * 1.075, 32, 24),
+    new THREE.ShaderMaterial({
+      uniforms: { glowColor: { value: new THREE.Color(data.atmosphere) } },
+      vertexShader: `
+        varying vec3 vNormal;
+        void main() {
+          vNormal = normalize(normalMatrix * normal);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        varying vec3 vNormal;
+        uniform vec3 glowColor;
+        void main() {
+          float intensity = pow(max(0.0, 0.68 - dot(vNormal, vec3(0, 0, 1.0))), 2.3);
+          gl_FragColor = vec4(glowColor, intensity * .75);
+        }
+      `,
+      blending: THREE.AdditiveBlending,
+      side: THREE.BackSide,
+      transparent: true,
+      depthWrite: false
+    })
+  );
+  group.add(atmosphere);
+
+  if (data.rings) {
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(data.radius * 1.38, data.radius * 2.05, 96, 5),
+      new THREE.ShaderMaterial({
+        uniforms: {
+          inner: { value: colors[1] },
+          outer: { value: colors[2] }
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+        `,
+        fragmentShader: `
+          varying vec2 vUv;
+          uniform vec3 inner;
+          uniform vec3 outer;
+          void main() {
+            float radius = length(vUv - vec2(.5)) * 2.0;
+            float stripes = .28 + .5 * abs(sin(radius * 90.0));
+            float fade = smoothstep(.67, .72, radius) * (1.0 - smoothstep(.96, 1.0, radius));
+            gl_FragColor = vec4(mix(inner, outer, radius), stripes * fade * .6);
+          }
+        `,
+        transparent: true,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      })
+    );
+    ring.rotation.x = Math.PI / 2 + 0.18;
+    ring.rotation.z = seedFloat * 0.04;
+    group.add(ring);
+  }
+
+  const moonRng = rngFrom(data.seed, "moons");
+  for (let i = 0; i < data.moons; i += 1) {
+    const moonRadius = range(moonRng, data.radius * 0.06, data.radius * 0.15);
+    const orbit = data.radius * range(moonRng, 1.8, 3.1) + i * data.radius * 0.45;
+    const pivot = new THREE.Group();
+    pivot.rotation.y = moonRng() * Math.PI * 2;
+    pivot.rotation.z = range(moonRng, -0.3, 0.3);
+    const moon = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(moonRadius, 2),
+      new THREE.MeshStandardMaterial({ color: colors[i % colors.length], roughness: 0.9 })
+    );
+    moon.position.x = orbit;
+    pivot.add(moon);
+    pivot.userData.orbitSpeed = range(moonRng, 0.02, 0.07);
+    group.add(pivot);
+  }
+
+  return group;
+}
+
+export function updatePlanetMesh(group, time, delta) {
+  group.rotation.y += group.userData.planet.rotationSpeed * delta;
+  group.children.forEach((child) => {
+    if (child.userData.shader) child.userData.shader.uniforms.time.value = time;
+    if (child.userData.orbitSpeed) child.rotation.y += child.userData.orbitSpeed * delta;
+  });
+}

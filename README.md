@@ -1,0 +1,106 @@
+# Endless Star Garden
+
+A calm, procedural space-exploration game built with Three.js and the Web Audio API. Every expedition seed produces a deterministic 3×3 streaming universe, distinct shader planets, surface biomes, alien species, ruins, anomalies, music, and a persistent discovery archive.
+
+## Local development
+
+```bash
+npm install
+npm run dev
+```
+
+Open <http://localhost:5173>.
+
+### Docker development
+
+The development container bind-mounts the project and runs Vite with file
+polling enabled, so edits hot-reload reliably on macOS, Windows, and Linux.
+
+```bash
+npm run docker:dev
+```
+
+Open <http://localhost:5173>. Stop it with `Ctrl+C`, then remove the container
+and dependency volume when needed:
+
+```bash
+docker compose -f compose.dev.yaml down
+docker compose -f compose.dev.yaml down --volumes
+```
+
+Set a different host port with `DEV_PORT=3000 npm run docker:dev`.
+
+## Production and deployment
+
+Build the static application locally:
+
+```bash
+npm run build
+npm run preview
+```
+
+Build and run the same Nginx image intended for deployment:
+
+```bash
+npm run docker:prod
+```
+
+Open <http://localhost:8080>. Set another host port with:
+
+```bash
+APP_PORT=3000 npm run docker:prod
+```
+
+The production image is a multi-stage build:
+
+1. Node 20 installs locked dependencies with `npm ci`.
+2. Vite creates the optimized static bundle.
+3. Nginx serves only the final bundle with compression, immutable asset
+   caching, SPA fallback, security headers, and a `/healthz` endpoint.
+
+For a registry deployment:
+
+```bash
+docker build --target production -t your-registry/endless-star-garden:latest .
+docker push your-registry/endless-star-garden:latest
+```
+
+The container runs as the unprivileged `nginx` user, listens internally on
+port `8080`, and includes its own health check. No
+runtime secrets or persistent server volume are required; discovery progress
+continues to live in each player's browser `localStorage`.
+
+## Controls
+
+### Space
+
+- `W/S` or arrow keys — thrust / reverse
+- `A/D` or left/right arrows — turn
+- Mouse drag — steer and look
+- `Space/Ctrl` — rise / descend
+- `Shift` — boost
+- `E` — scan a nearby planet or anomaly
+- `L` — land when close to a non-gas planet
+- `J` or `Tab` — discovery archive
+- `H` — help
+- `M` — mute
+- `` ` `` — chunk/FPS debug telemetry
+
+### Surface
+
+- `WASD` — hover
+- Mouse drag or arrows — look
+- `Shift` — quick glide
+- `E` — scan nearby species or flora
+- `R` — return to space
+
+## Procedural systems
+
+- Exactly the nearest nine chunks are retained around the ship.
+- Chunk content comes from the global seed and integer chunk coordinates.
+- Planet names, palettes, shaders, rings, moons, terrain, flora, and species are deterministic.
+- Creatures are assembled from procedural Three.js geometry and animated at runtime.
+- Discoveries are stored in `localStorage` per expedition seed.
+- Music and sound are synthesized in real time; there are no external image, music, model, or texture assets.
+
+The experience is intentionally exploration-first. There is no combat and no hard ending after the expedition milestone.
