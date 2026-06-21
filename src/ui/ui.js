@@ -11,11 +11,10 @@ export class UIManager {
     this.landKey = document.querySelector("#land-key");
     this.landLabel = document.querySelector("#land-label");
     this.speedValue = document.querySelector("#speed-value");
-    this.log = document.querySelector("#discovery-log");
+    this.log = document.querySelector("#space-index");
     this.help = document.querySelector("#help-panel");
     this.scan = document.querySelector("#scan-card");
     this.transition = document.querySelector("#transition");
-    this.complete = document.querySelector("#expedition-complete");
     this.debug = document.querySelector("#debug-panel");
     this.radar = document.querySelector("#radar");
     this.radarBlips = document.querySelector("#radar-blips");
@@ -23,6 +22,7 @@ export class UIManager {
     this.crosshair = document.querySelector("#crosshair");
     this.footer = document.querySelector(".footer-hints");
     this.currentTab = "planets";
+    this.selectedIndexId = null;
     this.scanTimer = null;
     this.store = null;
 
@@ -37,9 +37,8 @@ export class UIManager {
     document.querySelector("#log-button").addEventListener("click", () => this.toggleLog());
     document.querySelector("#help-button").addEventListener("click", () => this.toggleHelp());
     document.querySelector("#mute-button").addEventListener("click", () => this.onMute?.());
-    document.querySelector("#continue-button").addEventListener("click", () => this.complete.classList.add("hidden"));
     document.querySelector("#clear-save").addEventListener("click", () => {
-      if (window.confirm("Clear this seed's expedition archive?")) this.onClear?.();
+      if (window.confirm("Clear every scanned record for this universe seed?")) this.onClear?.();
     });
     document.querySelectorAll("[data-close]").forEach((button) => {
       button.addEventListener("click", () => {
@@ -52,7 +51,8 @@ export class UIManager {
         document.querySelectorAll("[data-tab]").forEach((tab) => tab.classList.remove("active"));
         button.classList.add("active");
         this.currentTab = button.dataset.tab;
-        this.renderLog();
+        this.selectedIndexId = null;
+        this.renderIndex();
       });
     });
   }
@@ -63,7 +63,7 @@ export class UIManager {
     window.setTimeout(() => this.title.classList.add("hidden"), 850);
     this.hud.classList.remove("hidden");
     this.toast(`Expedition ${seed} initialized`);
-    this.updateObjective();
+    this.updateIndexCounts();
   }
 
   setMode(mode, planet = null) {
@@ -122,7 +122,7 @@ export class UIManager {
   toggleLog() {
     this.help.classList.add("hidden");
     this.log.classList.toggle("hidden");
-    if (!this.log.classList.contains("hidden")) this.renderLog();
+    if (!this.log.classList.contains("hidden")) this.renderIndex();
   }
 
   toggleHelp() {
@@ -136,14 +136,14 @@ export class UIManager {
   }
 
   isPanelOpen() {
-    return !this.log.classList.contains("hidden") || !this.help.classList.contains("hidden") || !this.complete.classList.contains("hidden");
+    return !this.log.classList.contains("hidden") || !this.help.classList.contains("hidden");
   }
 
   renderHelp(mode = "space") {
     document.querySelector("#help-title").textContent = mode === "surface" ? "Surface fieldwork" : "Piloting";
     const controls = mode === "surface"
-      ? [["WASD", "Hover across terrain"], ["Mouse drag / arrows", "Look around"], ["Shift", "Quick glide"], ["E", "Scan nearby life or flora"], ["R", "Return to ship"], ["J / Tab", "Discovery archive"], ["M", "Mute music"]]
-      : [["W / S", "Forward and reverse thrust"], ["A / D", "Turn ship"], ["Mouse drag", "Free look and steer"], ["Space / Ctrl", "Rise and descend"], ["Shift", "Starlight boost"], ["E", "Scan nearby object"], ["L", "Land when close"], ["J / Tab", "Discovery archive"], ["`", "Debug telemetry"], ["M", "Mute music"]];
+      ? [["WASD", "Hover across terrain"], ["Mouse drag / arrows", "Look around"], ["Shift", "Quick glide"], ["E", "Scan nearby life or flora"], ["R", "Return to ship"], ["J / Tab", "Space Index"], ["M", "Mute music"]]
+      : [["W / S", "Forward and reverse thrust"], ["A / D", "Turn ship"], ["Mouse drag", "Free look and steer"], ["Space / Ctrl", "Rise and descend"], ["Shift", "Starlight boost"], ["E", "Scan nearby object"], ["L", "Land when close"], ["J / Tab", "Space Index"], ["`", "Debug telemetry"], ["M", "Mute music"]];
     document.querySelector("#help-content").innerHTML = controls.map(([key, value]) => `<div class="control-row"><b>${key}</b><span>${value}</span></div>`).join("");
   }
 
@@ -168,38 +168,78 @@ export class UIManager {
     this.transition.classList.add("hidden");
   }
 
-  renderLog() {
+  renderIndex() {
     if (!this.store) return;
     const { planets, species } = this.store.data;
     document.querySelector("#planet-total").textContent = Object.keys(planets).length;
     document.querySelector("#species-total").textContent = Object.keys(species).length;
     const entries = Object.values(this.currentTab === "planets" ? planets : species).reverse();
-    const container = document.querySelector("#log-entries");
+    const container = document.querySelector("#index-entries");
     if (!entries.length) {
-      container.innerHTML = `<div class="empty-log">Nothing catalogued yet.<br />The garden is waiting.</div>`;
+      container.innerHTML = `<div class="empty-log">No ${this.currentTab === "planets" ? "worlds" : "lifeforms"} indexed yet.<br />Scan discoveries to preserve them here.</div>`;
+      this.renderIndexDetail(null);
       return;
+    }
+    if (!this.selectedIndexId || !entries.some((entry) => entry.id === this.selectedIndexId)) {
+      this.selectedIndexId = entries[0].id;
     }
     container.innerHTML = entries.map((entry) => {
       const meta = this.currentTab === "planets"
         ? `${entry.type} · ${entry.species.length} biosignature${entry.species.length === 1 ? "" : "s"}`
         : `${entry.rarity} · ${entry.bodyType} · ${entry.planet}`;
-      return `<article class="log-entry"><h4>${entry.name}</h4><span class="meta">${meta}</span><p>${entry.description}</p></article>`;
+      return `<button class="index-card ${entry.id === this.selectedIndexId ? "active" : ""}" data-index-id="${entry.id}">
+        <img src="${entry.image}" alt="" />
+        <span><strong>${entry.name}</strong><small>${meta}</small></span>
+      </button>`;
     }).join("");
+    container.querySelectorAll("[data-index-id]").forEach((button) => {
+      button.addEventListener("click", () => {
+        this.selectedIndexId = button.dataset.indexId;
+        this.renderIndex();
+      });
+    });
+    this.renderIndexDetail(entries.find((entry) => entry.id === this.selectedIndexId));
   }
 
-  updateObjective() {
+  renderIndexDetail(entry) {
+    const detail = document.querySelector("#index-detail");
+    if (!entry) {
+      detail.innerHTML = `<div class="empty-index-detail"><span>◎</span><p>Select a scanned record to inspect its complete survey data.</p></div>`;
+      return;
+    }
+    const characteristics = Object.entries(entry.characteristics || {});
+    detail.innerHTML = `
+      <div class="index-hero">
+        <img src="${entry.image}" alt="Procedural survey portrait of ${entry.name}" />
+        <div class="index-hero-shade"></div>
+        <div class="index-title">
+          <span>${this.currentTab === "planets" ? entry.typeLabel || entry.type : `${entry.rarity} lifeform`}</span>
+          <h3>${entry.name}</h3>
+          ${this.currentTab === "species" ? `<small>FIRST RECORDED ON ${entry.planet}</small>` : ""}
+        </div>
+      </div>
+      <div class="index-record">
+        <p class="index-description">${entry.description}</p>
+        <div class="characteristic-grid">
+          ${characteristics.map(([key, value]) => `
+            <div><span>${humanize(key)}</span><strong>${value}</strong></div>
+          `).join("")}
+        </div>
+        ${entry.species?.length ? `
+          <div class="associated-species">
+            <span>REGISTERED BIOSIGNATURES</span>
+            <p>${entry.species.join(" · ")}</p>
+          </div>
+        ` : ""}
+      </div>
+    `;
+  }
+
+  updateIndexCounts() {
     if (!this.store) return;
     const counts = this.store.counts();
-    const total = Math.min(counts.planets, 5) + Math.min(counts.species, 10);
-    document.querySelector("#objective-count").textContent = `${total} / 15`;
-    document.querySelector("#objective-bar").style.width = `${(total / 15) * 100}%`;
     document.querySelector("#planet-total").textContent = counts.planets;
     document.querySelector("#species-total").textContent = counts.species;
-    if (counts.planets >= 5 && counts.species >= 10 && !this.store.data.completed) {
-      this.store.data.completed = true;
-      this.store.save();
-      this.complete.classList.remove("hidden");
-    }
   }
 
   toggleDebug() {
@@ -226,4 +266,8 @@ export class UIManager {
   wait(ms) {
     return new Promise((resolve) => window.setTimeout(resolve, ms));
   }
+}
+
+function humanize(value) {
+  return value.replace(/([A-Z])/g, " $1").replace(/^./, (letter) => letter.toUpperCase());
 }

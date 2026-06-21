@@ -17,6 +17,7 @@ export class SurfaceWorld {
     this.noiseSeed = Math.floor(this.rng() * 100000);
     this.creatures = [];
     this.scannables = [];
+    this.obstacles = [];
     this.yaw = 0;
     this.pitch = -0.08;
     this.speed = 0;
@@ -140,6 +141,10 @@ export class SurfaceWorld {
       group.rotation.y = this.rng() * Math.PI * 2;
       group.scale.setScalar(range(this.rng, 0.7, 2.2));
       this.scene.add(group);
+      this.obstacles.push({
+        object: group,
+        radius: Math.max(1.2, group.scale.x * (crystalOrTreeRadius(group)))
+      });
       if (i % 9 === 0) {
         group.userData.flora = {
           name: pick(this.rng, ["Resonant Frond", "Memory Crystal", "Nightglass Bloom", "Solar Reed", "Whisper Coral"]),
@@ -209,20 +214,71 @@ export class SurfaceWorld {
 
   buildDrone() {
     const drone = new THREE.Group();
-    const shell = new THREE.Mesh(
-      new THREE.OctahedronGeometry(1.2, 1),
-      new THREE.MeshStandardMaterial({ color: 0xe7f5ff, metalness: 0.7, roughness: 0.2, emissive: 0x142433 })
-    );
-    shell.scale.y = 0.55;
+    const shellMaterial = new THREE.MeshStandardMaterial({
+      color: 0x284253,
+      metalness: 0.48,
+      roughness: 0.52,
+      emissive: 0x020609,
+      emissiveIntensity: 0.04
+    });
+    const darkMaterial = new THREE.MeshStandardMaterial({ color: 0x101827, metalness: 0.88, roughness: 0.2 });
+    const glowMaterial = new THREE.MeshBasicMaterial({ color: 0x18756c });
+    const lensMaterial = new THREE.MeshBasicMaterial({ color: 0x81ffe0, blending: THREE.AdditiveBlending });
+
+    const shell = new THREE.Mesh(new THREE.SphereGeometry(1.15, 16, 10), shellMaterial);
+    shell.scale.set(1.25, 0.62, 1.45);
     drone.add(shell);
-    const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(1.7, 0.07, 5, 30),
-      new THREE.MeshBasicMaterial({ color: 0x81ffe0, blending: THREE.AdditiveBlending })
-    );
-    ring.rotation.x = Math.PI / 2;
-    drone.add(ring);
-    const light = new THREE.PointLight(0x81ffe0, 2, 20);
+
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.38, 12, 8), darkMaterial);
+    eye.position.set(0, 0.08, 1.32);
+    eye.scale.set(1.25, 0.75, 0.45);
+    drone.add(eye);
+    const lens = new THREE.Mesh(new THREE.SphereGeometry(0.17, 10, 7), lensMaterial);
+    lens.position.set(0, 0.1, 1.58);
+    drone.add(lens);
+
+    const rotors = [];
+    [ [-1, -1], [1, -1], [-1, 1], [1, 1] ].forEach(([x, z]) => {
+      const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.12, 2.25, 6), darkMaterial);
+      arm.rotation.z = Math.PI / 2;
+      arm.rotation.y = Math.atan2(z, x);
+      arm.position.set(x * 1.18, -0.05, z * 1.18);
+      drone.add(arm);
+
+      const rotorPod = new THREE.Group();
+      rotorPod.position.set(x * 2.05, 0, z * 2.05);
+      const pod = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.42, 0.42, 10), shellMaterial);
+      pod.rotation.x = Math.PI / 2;
+      rotorPod.add(pod);
+      const rotor = new THREE.Mesh(new THREE.TorusGeometry(0.72, 0.055, 5, 30), glowMaterial);
+      rotor.rotation.x = Math.PI / 2;
+      rotorPod.add(rotor);
+      const blade = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.035, 0.09), glowMaterial);
+      blade.position.y = 0.04;
+      rotorPod.add(blade);
+      rotors.push(blade);
+      drone.add(rotorPod);
+    });
+
+    const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.045, 1.15, 5), darkMaterial);
+    antenna.position.set(0, 1.05, -0.2);
+    drone.add(antenna);
+    const antennaTip = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 6), lensMaterial);
+    antennaTip.position.set(0, 1.65, -0.2);
+    drone.add(antennaTip);
+
+    [ -0.72, 0.72 ].forEach((x) => {
+      const hoverJet = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.8, 8), glowMaterial);
+      hoverJet.position.set(x, -0.72, -0.2);
+      hoverJet.rotation.z = Math.PI;
+      drone.add(hoverJet);
+    });
+
+    const light = new THREE.PointLight(0x81ffe0, 0.45, 16);
+    light.position.z = 1.5;
     drone.add(light);
+    drone.userData.rotors = rotors;
+    drone.userData.lens = lens;
     return drone;
   }
 
@@ -230,7 +286,7 @@ export class SurfaceWorld {
     this.time += delta;
     this.yaw += this.input.yawDelta;
     this.pitch = THREE.MathUtils.clamp(this.pitch + this.input.pitchDelta, -0.35, 0.4);
-    const rotate = (this.input.down("ArrowLeft") ? 1 : 0) - (this.input.down("ArrowRight") ? 1 : 0);
+    const rotate = (this.input.down("ArrowRight") ? 1 : 0) - (this.input.down("ArrowLeft") ? 1 : 0);
     this.yaw += rotate * delta * 1.25;
 
     const forwardInput = (this.input.down("KeyW", "ArrowUp") ? 1 : 0) - (this.input.down("KeyS", "ArrowDown") ? 1 : 0);
@@ -243,13 +299,18 @@ export class SurfaceWorld {
     const right = new THREE.Vector3(forward.z, 0, -forward.x);
     const move = forward.multiplyScalar(forwardInput).addScaledVector(right, strafeInput);
     if (move.lengthSq()) move.normalize();
+    const previousPosition = this.drone.position.clone();
     this.drone.position.addScaledVector(move, this.speed * delta);
     this.drone.position.x = THREE.MathUtils.clamp(this.drone.position.x, -SURFACE_SIZE * 0.47, SURFACE_SIZE * 0.47);
     this.drone.position.z = THREE.MathUtils.clamp(this.drone.position.z, -SURFACE_SIZE * 0.47, SURFACE_SIZE * 0.47);
+    this.lastCollision = this.resolveObstacleCollisions(previousPosition);
     const ground = this.heightAt(this.drone.position.x, this.drone.position.z);
     this.drone.position.y = THREE.MathUtils.damp(this.drone.position.y, ground + 3.2 + Math.sin(this.time * 2.2) * 0.25, 8, delta);
     if (move.lengthSq()) this.drone.rotation.y = Math.atan2(move.x, move.z);
-    this.drone.children[1].rotation.z += delta * 1.3;
+    this.drone.userData.rotors.forEach((rotor, index) => {
+      rotor.rotation.y += delta * (boost ? 28 : 16) * (index % 2 ? -1 : 1);
+    });
+    this.drone.userData.lens.scale.setScalar(1 + Math.sin(this.time * 3) * 0.08);
 
     this.creatures.forEach((creature) => updateCreature(creature, this.time, delta, this.drone.position));
 
@@ -260,7 +321,7 @@ export class SurfaceWorld {
       this.drone.position
         .clone()
         .addScaledVector(cameraForward, 26)
-        .add(new THREE.Vector3(0, 7.5, 0))
+        .add(new THREE.Vector3(0, 4.5, 0))
     );
     this.camera.fov = THREE.MathUtils.damp(this.camera.fov, boost ? 64 : 58, 4, delta);
     this.camera.updateProjectionMatrix();
@@ -279,9 +340,54 @@ export class SurfaceWorld {
     return nearest;
   }
 
+  resolveObstacleCollisions(previousPosition) {
+    const droneRadius = 2.15;
+    let hit = null;
+    for (const obstacle of this.obstacles) {
+      const dx = this.drone.position.x - obstacle.object.position.x;
+      const dz = this.drone.position.z - obstacle.object.position.z;
+      const minimum = droneRadius + obstacle.radius;
+      const distanceSq = dx * dx + dz * dz;
+      if (distanceSq >= minimum * minimum) continue;
+      if (distanceSq < 0.001) {
+        this.drone.position.x = previousPosition.x;
+        this.drone.position.z = previousPosition.z;
+      } else {
+        const distance = Math.sqrt(distanceSq);
+        this.drone.position.x = obstacle.object.position.x + dx / distance * (minimum + 0.05);
+        this.drone.position.z = obstacle.object.position.z + dz / distance * (minimum + 0.05);
+      }
+      this.speed *= 0.24;
+      hit = obstacle;
+    }
+    for (const creature of this.creatures) {
+      const dx = this.drone.position.x - creature.position.x;
+      const dz = this.drone.position.z - creature.position.z;
+      const minimum = droneRadius + (creature.userData.collisionRadius || 1.5);
+      const distanceSq = dx * dx + dz * dz;
+      if (distanceSq >= minimum * minimum) continue;
+      if (distanceSq < 0.001) {
+        this.drone.position.x = previousPosition.x;
+        this.drone.position.z = previousPosition.z;
+      } else {
+        const distance = Math.sqrt(distanceSq);
+        this.drone.position.x = creature.position.x + dx / distance * (minimum + 0.05);
+        this.drone.position.z = creature.position.z + dz / distance * (minimum + 0.05);
+      }
+      this.speed *= 0.35;
+      hit = creature;
+    }
+    return hit;
+  }
+
   dispose() {
     disposeObject(this.scene);
     this.creatures.length = 0;
     this.scannables.length = 0;
+    this.obstacles.length = 0;
   }
+}
+
+function crystalOrTreeRadius(group) {
+  return group.children.length > 5 ? 1.75 : 1.35;
 }

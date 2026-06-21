@@ -65,12 +65,39 @@ function randomGrid(x, y, seed) {
 const smooth = (t) => t * t * (3 - 2 * t);
 const lerp = (a, b, t) => a + (b - a) * t;
 
-const PLANET_PREFIX = ["Ae", "Ny", "Tha", "Oru", "Vela", "Cyr", "Ily", "Ke", "Sola", "Mira", "Elo", "Zha", "Astra", "Lumi"];
-const PLANET_CORE = ["rel", "mora", "thos", "voss", "peria", "oris", "ara", "yune", "eon", "allis", "quor", "tari"];
-const PLANET_SUFFIX = [" Prime", " Bloom", " Reach", " Haven", " Drift", "-7", "-9", " II", " V", " Minor", ""];
-const SPECIES_A = ["Glass", "Amber", "Velvet", "Orryx", "Moon", "Prism", "Silk", "Echo", "Moss", "Halo", "Lattice", "Quiet"];
-const SPECIES_B = ["wing", "loom", "spore", "ribbon", "crystal", "hush", "seed", "tide", "lantern", "stone", "vapor", "crown"];
-const SPECIES_C = [" Drifters", " Walkers", " Floaters", " Singers", " Hoppers", " Weavers", " Motes", " Grazers", " Dancers", " Keepers"];
+const PLANET_PREFIX = [
+  "Ae", "Ny", "Tha", "Oru", "Vela", "Cyr", "Ily", "Ke", "Sola", "Mira", "Elo", "Zha", "Astra", "Lumi",
+  "Oph", "Caeli", "Yva", "Tess", "Rho", "Uma", "Prax", "Sere", "Noct", "Auri", "Xan", "Bel", "Iona", "Khe",
+  "Vey", "Quin", "Sael", "Dara", "Eris", "Fae", "Gala", "Hyra", "Juno", "Lyss", "Myr", "Novi", "Pavo", "Rhea"
+];
+const PLANET_CORE = [
+  "rel", "mora", "thos", "voss", "peria", "oris", "ara", "yune", "eon", "allis", "quor", "tari",
+  "dara", "elis", "fane", "gora", "hyss", "ion", "jura", "kora", "lume", "myra", "neth", "opal",
+  "phex", "rune", "syl", "teth", "ulon", "vare", "wynd", "xera", "yara", "zeth", "cael", "dris"
+];
+const PLANET_SUFFIX = [
+  " Prime", " Bloom", " Reach", " Haven", " Drift", "-7", "-9", " II", " V", " Minor", "",
+  " Verge", " Crown", " Deep", " Echo", " Sanctuary", " Ascendant", " III", " IV", " IX", "-12",
+  " Obscura", " Meridian", " Garden", " Wake", " Cradle", " Terminus", " Song", " Expanse", " Hollow", " Tide", " Aurora", " Rest"
+];
+const SPECIES_A = [
+  "Glass", "Amber", "Velvet", "Orryx", "Moon", "Prism", "Silk", "Echo", "Moss", "Halo", "Lattice", "Quiet",
+  "Aether", "Azure", "Cinder", "Dawn", "Dusk", "Ember", "Frost", "Glimmer", "Honey", "Ivory", "Jade", "Kelp",
+  "Lilac", "Morrow", "Nimbus", "Opal", "Pearl", "Quartz", "Rune", "Saffron", "Tidal", "Umber", "Viridian", "Willow",
+  "Xeno", "Yellow", "Zephyr", "Aurora", "Brass", "Coral", "Dream", "Elder", "Flint", "Ghost", "Hollow", "Indigo"
+];
+const SPECIES_B = [
+  "wing", "loom", "spore", "ribbon", "crystal", "hush", "seed", "tide", "lantern", "stone", "vapor", "crown",
+  "bloom", "coil", "drum", "eye", "fin", "gill", "heart", "iris", "jaw", "kite", "leaf", "mantle",
+  "needle", "orbit", "plume", "quill", "root", "shell", "thorn", "umbra", "veil", "whorl", "yarn", "zenith",
+  "bell", "carapace", "dew", "feather", "glyph", "horn", "isle", "knell", "marrow", "net", "pod", "ray"
+];
+const SPECIES_C = [
+  " Drifters", " Walkers", " Floaters", " Singers", " Hoppers", " Weavers", " Motes", " Grazers", " Dancers", " Keepers",
+  " Pilgrims", " Heralds", " Burrowers", " Gliders", " Crawlers", " Gardeners", " Swimmers", " Climbers", " Watchers", " Dreamers",
+  " Sculptors", " Tenders", " Skaters", " Leapers", " Choirs", " Colonies", " Wanderers", " Needlers", " Shapers", " Lanterns",
+  " Sailors", " Roamers", " Whistlers", " Architects", " Foragers", " Orbiters"
+];
 
 export function planetName(rng) {
   return `${pick(rng, PLANET_PREFIX)}${pick(rng, PLANET_CORE)}${pick(rng, PLANET_SUFFIX)}`;

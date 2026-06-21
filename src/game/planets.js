@@ -54,6 +54,30 @@ export const PLANET_TYPES = {
 };
 
 const TYPE_KEYS = Object.keys(PLANET_TYPES);
+const ATMOSPHERES = [
+  "nitrogen-oxygen", "argon mist", "carbon dioxide", "methane haze", "neon-xenon", "ammonia vapor",
+  "water-rich clouds", "sulfur aerosols", "helium-hydrogen", "chlorine traces", "ionized oxygen", "silicate vapor",
+  "nitrogen-methane", "ozone-rich air", "phosphine clouds", "hydrogen sulfide", "krypton fog", "sodium vapor",
+  "dense steam", "thin carbon monoxide", "organic tholins", "magnesium dust", "electrically charged haze", "unknown noble gases"
+];
+const WEATHER = [
+  "slow auroral tides", "electrical monsoons", "diamond sleet", "glass rain", "perpetual calm", "spiraling superstorms",
+  "warm mineral rain", "cryovolcanic snow", "magnetic dust fronts", "luminous fog banks", "seasonal vapor oceans", "high-altitude lightning",
+  "opal hail", "pollen cyclones", "thermal updraft rivers", "acidic drizzle", "singing wind", "tidal cloud walls",
+  "shadow frost", "plasma squalls", "methane rain", "silica flurries", "rainbow turbulence", "unmeasured weather"
+];
+const RESOURCES = [
+  "iron and basalt", "water ice", "rare silicates", "living polymers", "piezoelectric crystal", "helium-3",
+  "organic aerosols", "superconductive minerals", "phosphorescent salts", "dense carbon", "liquid hydrocarbons", "magnetic ore",
+  "opal deposits", "geothermal energy", "metallic hydrogen", "ammonia ice", "silica fiber", "bioactive clay",
+  "sulfur compounds", "radioactive glass", "floating kelp", "crystal spores", "ancient ceramics", "unclassified matter"
+];
+const HAZARDS = [
+  "minimal", "violent magnetic storms", "corrosive air", "extreme cold", "extreme heat", "high radiation",
+  "unstable ground", "electrical fauna", "toxic pollen", "tidal flooding", "crystal eruptions", "low visibility",
+  "micro-meteor activity", "gravity shear", "acidic oceans", "rapid weather shifts", "thin atmosphere", "spore saturation",
+  "volcanic lightning", "hallucinogenic aerosols", "moving terrain", "orbital debris", "unknown temporal effects", "none detected"
+];
 
 export function generatePlanetData(worldSeed, chunkX, chunkZ, index, localX, localZ, guaranteed = false) {
   const seed = `${worldSeed}:${chunkX}:${chunkZ}:planet:${index}`;
@@ -64,6 +88,13 @@ export function generatePlanetData(worldSeed, chunkX, chunkZ, index, localX, loc
   const speciesCount = type === "gas" ? intRange(rng, 0, 1) : intRange(rng, 1, 3);
   const species = generateSpecies(seed, speciesCount);
   const descriptor = pick(rng, config.words);
+  const atmosphereComposition = pick(rng, ATMOSPHERES);
+  const weather = pick(rng, WEATHER);
+  const resources = pick(rng, RESOURCES);
+  const hazard = pick(rng, HAZARDS);
+  const dayLength = range(rng, 4, 180).toFixed(1);
+  const age = range(rng, 0.3, 11.8).toFixed(2);
+  const waterCoverage = type === "ocean" ? intRange(rng, 72, 99) : type === "ice" ? intRange(rng, 30, 88) : intRange(rng, 0, 68);
   return {
     id: `planet:${chunkX}:${chunkZ}:${index}`,
     seed,
@@ -80,9 +111,16 @@ export function generatePlanetData(worldSeed, chunkX, chunkZ, index, localX, loc
     rings: type === "gas" || chance(rng, 0.26),
     moons: type === "gas" ? intRange(rng, 1, 3) : intRange(rng, 0, 2),
     species,
-    scan: `${config.label} with ${descriptor}. Atmospheric models suggest ${speciesCount ? `${speciesCount} stable biosignature${speciesCount > 1 ? "s" : ""}` : "no confirmed surface biosphere"}.`,
+    scan: `${config.label} with ${descriptor} beneath ${atmosphereComposition} skies. ${capitalize(weather)} dominates the climate. Atmospheric models suggest ${speciesCount ? `${speciesCount} stable biosignature${speciesCount > 1 ? "s" : ""}` : "no confirmed surface biosphere"}.`,
     temperature: Math.round(range(rng, type === "ice" ? -170 : type === "toxic" ? 65 : -20, type === "desert" ? 90 : 48)),
-    gravity: range(rng, 0.35, 2.3).toFixed(2)
+    gravity: range(rng, 0.35, 2.3).toFixed(2),
+    atmosphereComposition,
+    weather,
+    resources,
+    hazard,
+    dayLength,
+    age,
+    waterCoverage
   };
 }
 
@@ -239,3 +277,5 @@ export function updatePlanetMesh(group, time, delta) {
     if (child.userData.orbitSpeed) child.rotation.y += child.userData.orbitSpeed * delta;
   });
 }
+
+const capitalize = (value) => value.charAt(0).toUpperCase() + value.slice(1);

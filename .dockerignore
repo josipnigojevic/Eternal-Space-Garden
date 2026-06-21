@@ -10,8 +10,7 @@ npm-debug.log*
 .env.*
 !.env.example
 
-space-smoke.png
-surface-smoke.png
+*-smoke.png
 
 Dockerfile*
 compose*.yaml

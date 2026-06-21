@@ -5,8 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#050512" />
     <title>Endless Star Garden</title>
-    <script type="module" crossorigin src="/assets/index-c99a669b.js"></script>
-    <link rel="stylesheet" href="/assets/index-ce6305d1.css">
+    <script type="module" crossorigin src="/assets/index-f86a8b05.js"></script>
+    <link rel="stylesheet" href="/assets/index-b39920f2.css">
   </head>
   <body>
     <div id="app">
@@ -40,19 +40,12 @@
             <strong id="location-name">Deep Space</strong>
             <small id="location-subtitle">Uncharted quiet</small>
           </div>
-          <div class="objective glass">
-            <div class="objective-head">
-              <span>EXPEDITION PROGRESS</span><b id="objective-count">0 / 15</b>
-            </div>
-            <div class="progress-track"><div id="objective-bar"></div></div>
-            <small>Discover 5 planets and 10 species</small>
-          </div>
         </div>
 
         <div class="top-right">
           <button id="mute-button" class="hud-button glass" aria-label="Mute">♫</button>
           <button id="help-button" class="hud-button glass" aria-label="Help">?</button>
-          <button id="log-button" class="hud-button glass wide">DISCOVERIES <span>J</span></button>
+          <button id="log-button" class="hud-button glass wide">SPACE INDEX <span>J</span></button>
         </div>
 
         <div id="radar" class="glass">
@@ -79,20 +72,34 @@
         <div class="footer-hints"><span><kbd>WASD</kbd> MOVE</span><span><kbd>SHIFT</kbd> BOOST</span><span><kbd>H</kbd> HELP</span></div>
       </div>
 
-      <aside id="discovery-log" class="panel glass hidden">
+      <aside id="space-index" class="index-panel glass hidden">
         <button class="close-button" data-close="log">×</button>
-        <p class="eyebrow">FIELD ARCHIVE</p>
-        <h2>Discoveries</h2>
-        <div class="log-stats">
-          <div><strong id="planet-total">0</strong><span>PLANETS</span></div>
-          <div><strong id="species-total">0</strong><span>SPECIES</span></div>
+        <header class="index-header">
+          <div>
+            <p class="eyebrow">PERMANENT CARTOGRAPHIC RECORD</p>
+            <h2>Space Index</h2>
+          </div>
+          <div class="index-stats">
+            <div><strong id="planet-total">0</strong><span>WORLDS</span></div>
+            <div><strong id="species-total">0</strong><span>LIFEFORMS</span></div>
+          </div>
+        </header>
+        <div class="index-layout">
+          <section class="index-browser">
+            <div class="tabs">
+              <button class="active" data-tab="planets">WORLDS</button>
+              <button data-tab="species">LIFEFORMS</button>
+            </div>
+            <div id="index-entries" class="index-entries"></div>
+          </section>
+          <section id="index-detail" class="index-detail">
+            <div class="empty-index-detail">
+              <span>◎</span>
+              <p>Select a scanned record to inspect its complete survey data.</p>
+            </div>
+          </section>
         </div>
-        <div class="tabs">
-          <button class="active" data-tab="planets">WORLDS</button>
-          <button data-tab="species">LIFEFORMS</button>
-        </div>
-        <div id="log-entries"></div>
-        <button id="clear-save" class="danger-button">Clear expedition archive</button>
+        <button id="clear-save" class="danger-button index-clear">Clear this Space Index</button>
       </aside>
 
       <aside id="help-panel" class="panel compact glass hidden">
@@ -113,13 +120,6 @@
       <div id="transition" class="screen transition hidden">
         <div class="transition-glyph"><i></i><i></i><i></i></div>
         <p id="transition-text">Entering atmosphere</p>
-      </div>
-
-      <div id="expedition-complete" class="complete-card glass hidden">
-        <p class="eyebrow">EXPEDITION MILESTONE</p>
-        <h2>The garden knows your name.</h2>
-        <p>You have catalogued fifteen wonders. The universe remains open.</p>
-        <button id="continue-button" class="primary-button">Continue exploring</button>
       </div>
 
       <div id="debug-panel" class="glass hidden"></div>

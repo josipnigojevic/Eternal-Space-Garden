@@ -36,6 +36,7 @@ class EndlessStarGarden {
     this.lastBoostSound = 0;
     this.lastRadarUpdate = -1;
     this.lastDebugUpdate = -1;
+    this.lastCollisionNotice = -10;
     this.seed = "";
 
     this.composer = new EffectComposer(this.renderer);
@@ -49,9 +50,9 @@ class EndlessStarGarden {
     this.ui.onMute = () => this.ui.setMuted(this.audio.toggleMute());
     this.ui.onClear = () => {
       this.store.clear();
-      this.ui.renderLog();
-      this.ui.updateObjective();
-      this.ui.toast("Expedition archive cleared");
+      this.ui.renderIndex();
+      this.ui.updateIndexCounts();
+      this.ui.toast("Space Index cleared");
     };
 
     window.addEventListener("resize", () => this.resize());
@@ -66,6 +67,15 @@ class EndlessStarGarden {
         if (smokeMode === "surface") {
           const home = this.universe.planets.find((object) => object.userData.planet.id === "planet:0:0:0");
           if (home) await this.land(home.userData.planet);
+        } else if (smokeMode === "index" || smokeMode === "index-species") {
+          const home = this.universe.planets.find((object) => object.userData.planet.id === "planet:0:0:0");
+          if (home) {
+            this.store.discoverPlanet(home.userData.planet);
+            home.userData.planet.species.forEach((species) => this.store.discoverSpecies(species, home.userData.planet));
+            this.ui.updateIndexCounts();
+            this.ui.toggleLog();
+            if (smokeMode === "index-species") document.querySelector('[data-tab="species"]').click();
+          }
         }
       }, 40);
     }
@@ -108,8 +118,12 @@ class EndlessStarGarden {
     if (!this.started || this.transitioning || this.ui.isPanelOpen()) return;
 
     if (this.mode === "space") {
-      this.flight.update(delta);
+      this.flight.update(delta, (position, velocity) => this.universe.resolveCollision(position, velocity, 7));
       this.universe.update(this.ship.position, elapsed, delta);
+      if (this.flight.lastCollision && elapsed - this.lastCollisionNotice > 1.4) {
+        this.lastCollisionNotice = elapsed;
+        this.ui.toast(`Proximity shield: ${this.flight.lastCollision.label}`);
+      }
       this.updateSpaceUI(elapsed);
       if (this.flight.boosting && elapsed - this.lastBoostSound > 1.25) {
         this.audio.sound("boost");
@@ -119,6 +133,10 @@ class EndlessStarGarden {
       if (this.input.consume("KeyL")) this.tryLand();
     } else {
       this.surface.update(delta);
+      if (this.surface.lastCollision && elapsed - this.lastCollisionNotice > 1.4) {
+        this.lastCollisionNotice = elapsed;
+        this.ui.toast("Drone proximity field engaged");
+      }
       this.updateSurfaceUI();
       if (this.input.consume("KeyE")) this.scanSurface();
       if (this.input.consume("KeyR")) this.returnToSpace();
@@ -193,9 +211,9 @@ class EndlessStarGarden {
       });
       if (fresh) {
         this.audio.sound("discovery");
-        this.ui.toast("New world added to the archive");
+        this.ui.toast("New world preserved in the Space Index");
       }
-      this.ui.updateObjective();
+      this.ui.updateIndexCounts();
     } else {
       this.ui.showScan({ title: anomaly.name, body: anomaly.scan, tags: ["rare anomaly", "unresolved", "nonlocal"] });
     }
@@ -224,8 +242,8 @@ class EndlessStarGarden {
       this.mode = "surface";
       this.ship.visible = false;
       this.renderPass.scene = this.surface.scene;
-      this.renderer.toneMappingExposure = 0.86;
-      this.bloom.strength = 0.62;
+      this.renderer.toneMappingExposure = 0.72;
+      this.bloom.strength = 0.38;
       this.ui.setMode("surface", planet);
       this.ui.setNearby(null);
       this.audio.setMood(planet.type);
@@ -251,9 +269,9 @@ class EndlessStarGarden {
       });
       if (fresh) {
         this.audio.sound("discovery");
-        this.ui.toast("New species added to the archive");
+        this.ui.toast("New lifeform preserved in the Space Index");
       }
-      this.ui.updateObjective();
+      this.ui.updateIndexCounts();
     } else {
       this.ui.showScan({ title: flora.name, body: flora.description, tags: ["flora", this.surface.planet.type, "local specimen"] });
     }

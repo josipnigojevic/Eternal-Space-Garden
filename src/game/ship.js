@@ -62,11 +62,11 @@ export class FlightController {
     this.cameraTarget = new THREE.Vector3();
   }
 
-  update(delta) {
+  update(delta, collisionResolver) {
     this.yaw += this.input.yawDelta;
     this.pitch = THREE.MathUtils.clamp(this.pitch + this.input.pitchDelta, -0.45, 0.45);
 
-    const turn = (this.input.down("KeyA", "ArrowLeft") ? 1 : 0) - (this.input.down("KeyD", "ArrowRight") ? 1 : 0);
+    const turn = (this.input.down("KeyD", "ArrowRight") ? 1 : 0) - (this.input.down("KeyA", "ArrowLeft") ? 1 : 0);
     this.yaw += turn * delta * 0.85;
 
     const forwardInput = (this.input.down("KeyW", "ArrowUp") ? 1 : 0) - (this.input.down("KeyS", "ArrowDown") ? 1 : 0);
@@ -80,6 +80,8 @@ export class FlightController {
     this.velocity.copy(forward).multiplyScalar(this.speed);
     this.velocity.y += verticalInput * 100;
     this.ship.position.addScaledVector(this.velocity, delta);
+    this.lastCollision = collisionResolver?.(this.ship.position, this.velocity) || null;
+    if (this.lastCollision) this.speed *= -0.16;
     this.ship.rotation.set(-this.pitch * 0.55, this.yaw, turn * 0.25, "YXZ");
 
     const cameraOffset = forward.clone().multiplyScalar(-34).add(new THREE.Vector3(0, 14, 0));

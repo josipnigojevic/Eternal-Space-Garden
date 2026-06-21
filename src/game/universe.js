@@ -12,6 +12,7 @@ export class Universe {
     this.chunks = new Map();
     this.planets = [];
     this.scannables = [];
+    this.colliders = [];
     this.currentChunk = { x: Number.NaN, z: Number.NaN };
     this.shared = this.createSharedMaterials();
   }
@@ -80,11 +81,11 @@ export class Universe {
     const group = new THREE.Group();
     group.name = `Chunk ${key}`;
     group.position.set(chunkX * CHUNK_SIZE, 0, chunkZ * CHUNK_SIZE);
-    const chunk = { group, planets: [], animated: [], scannables: [] };
+    const chunk = { group, planets: [], animated: [], scannables: [], colliders: [] };
 
     this.createStarField(group, rng);
     this.createNebula(group, rng);
-    this.createAsteroids(group, rng);
+    this.createAsteroids(group, chunk, rng, chunkX, chunkZ);
     this.createGardenStructures(group, chunk, rng);
 
     const isHome = chunkX === 0 && chunkZ === 0;
@@ -100,6 +101,7 @@ export class Universe {
       group.add(planet);
       chunk.planets.push(planet);
       chunk.scannables.push(planet);
+      chunk.colliders.push({ object: planet, radius: data.radius + 4, label: data.name, kind: "planet" });
     }
 
     if (chance(rng, 0.22)) this.createAnomaly(group, chunk, rng, chunkX, chunkZ);
@@ -166,7 +168,7 @@ export class Universe {
     group.add(new THREE.Points(geometry, material));
   }
 
-  createAsteroids(group, rng) {
+  createAsteroids(group, chunk, rng, chunkX, chunkZ) {
     if (!chance(rng, 0.46)) return;
     const count = intRange(rng, 18, 45);
     const geometry = new THREE.IcosahedronGeometry(1, 1);
@@ -181,13 +183,25 @@ export class Universe {
       const angle = rng() * Math.PI * 2;
       const radius = range(rng, 120, 430);
       quaternion.setFromEuler(new THREE.Euler(rng() * 3, rng() * 3, rng() * 3));
-      scale.setScalar(range(rng, 4, 24));
+      const asteroidRadius = range(rng, 4, 24);
+      scale.setScalar(asteroidRadius);
+      const localPosition = new THREE.Vector3(
+        centerX + Math.cos(angle) * radius,
+        range(rng, -80, 80),
+        centerZ + Math.sin(angle) * radius
+      );
       matrix.compose(
-        new THREE.Vector3(centerX + Math.cos(angle) * radius, range(rng, -80, 80), centerZ + Math.sin(angle) * radius),
+        localPosition,
         quaternion,
         scale
       );
       mesh.setMatrixAt(i, matrix);
+      chunk.colliders.push({
+        position: localPosition.clone().add(new THREE.Vector3(chunkX * CHUNK_SIZE, 0, chunkZ * CHUNK_SIZE)),
+        radius: asteroidRadius * 0.82,
+        label: "asteroid",
+        kind: "asteroid"
+      });
     }
     group.add(mesh);
   }
@@ -206,6 +220,7 @@ export class Universe {
       formation.userData.phase = rng() * 6;
       formation.userData.floatAmount = range(rng, 1, 5);
       chunk.animated.push(formation);
+      chunk.colliders.push({ object: formation, radius: 34, label: "crystal formation", kind: "structure" });
       group.add(formation);
     }
 
@@ -222,6 +237,7 @@ export class Universe {
       ruin.userData.phase = rng() * 6;
       ruin.userData.floatAmount = range(rng, 0.5, 3);
       chunk.animated.push(ruin);
+      chunk.colliders.push({ object: ruin, radius: 48, label: "alien ruin", kind: "structure" });
       group.add(ruin);
     }
 
@@ -245,6 +261,7 @@ export class Universe {
       life.userData.phase = rng() * 6;
       life.userData.floatAmount = range(rng, 8, 24);
       chunk.animated.push(life);
+      chunk.colliders.push({ object: life, radius: 30, label: "floating life colony", kind: "life" });
       group.add(life);
     }
   }
@@ -281,6 +298,7 @@ export class Universe {
   removeChunk(key, chunk) {
     chunk.planets.length = 0;
     chunk.scannables.length = 0;
+    chunk.colliders.length = 0;
     disposeObject(chunk.group);
     this.chunks.delete(key);
   }
@@ -288,10 +306,34 @@ export class Universe {
   rebuildObjectLists() {
     this.planets = [];
     this.scannables = [];
+    this.colliders = [];
     for (const chunk of this.chunks.values()) {
       this.planets.push(...chunk.planets);
       this.scannables.push(...chunk.scannables);
+      this.colliders.push(...chunk.colliders);
     }
+  }
+
+  resolveCollision(position, velocity, playerRadius = 7) {
+    const center = new THREE.Vector3();
+    let collision = null;
+    for (const collider of this.colliders) {
+      if (collider.object) collider.object.getWorldPosition(center);
+      else center.copy(collider.position);
+      const minimum = collider.radius + playerRadius;
+      const distanceSq = position.distanceToSquared(center);
+      if (distanceSq >= minimum * minimum) continue;
+
+      const distance = Math.sqrt(Math.max(distanceSq, 0.0001));
+      const normal = position.clone().sub(center);
+      if (normal.lengthSq() < 0.0001) normal.set(0, 1, 0);
+      else normal.multiplyScalar(1 / distance);
+      position.copy(center).addScaledVector(normal, minimum + 0.15);
+      const inwardSpeed = velocity.dot(normal);
+      if (inwardSpeed < 0) velocity.addScaledVector(normal, -inwardSpeed * 1.15);
+      collision = collider;
+    }
+    return collision;
   }
 
   nearest(position, maxDistance = Infinity, onlyPlanets = false) {

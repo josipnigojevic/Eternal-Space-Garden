@@ -25,7 +25,7 @@ export class InputManager {
     });
     canvas.addEventListener("pointermove", (event) => {
       if (!this.dragging) return;
-      this.yawDelta -= event.movementX * 0.003;
+      this.yawDelta += event.movementX * 0.003;
       this.pitchDelta -= event.movementY * 0.002;
     });
   }
