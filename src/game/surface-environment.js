@@ -8,7 +8,8 @@ const WIND_PROFILES = {
   toxic: { strength: [0.36, 0.74], speed: [0.34, 0.68], gust: [0.3, 0.62], turbulence: [0.2, 0.38] },
   desert: { strength: [0.62, 1], speed: [0.58, 0.96], gust: [0.36, 0.7], turbulence: [0.18, 0.34] },
   rocky: { strength: [0.38, 0.8], speed: [0.38, 0.72], gust: [0.25, 0.5], turbulence: [0.14, 0.3] },
-  ice: { strength: [0.68, 1], speed: [0.65, 1], gust: [0.42, 0.78], turbulence: [0.12, 0.28] }
+  ice: { strength: [0.68, 1], speed: [0.65, 1], gust: [0.42, 0.78], turbulence: [0.12, 0.28] },
+  rogue: { strength: [0.42, 0.82], speed: [0.32, 0.7], gust: [0.3, 0.6], turbulence: [0.1, 0.24] }
 };
 
 export function createWindSystem(planet) {
@@ -42,10 +43,11 @@ export function updateWindSystem(wind, time) {
 export function createSurfaceSky(planet, rng, celestialContext = {}) {
   const root = new THREE.Group();
   root.name = `${planet.name} celestial sky`;
-  const irradiance = THREE.MathUtils.clamp(planet.stellarIrradiance ?? 1, 0.18, 1.45);
-  const zenith = new THREE.Color(planet.colors[1]).multiplyScalar(0.025 + irradiance * 0.055);
-  const horizon = new THREE.Color(planet.atmosphere).multiplyScalar(0.12 + irradiance * 0.22);
-  const lower = new THREE.Color(planet.colors[0]).multiplyScalar(0.06 + irradiance * 0.09);
+  const irradiance = THREE.MathUtils.clamp(planet.stellarIrradiance ?? 1, 0.015, 1.55);
+  const isRogue = planet.isRogue || planet.type === "rogue";
+  const zenith = new THREE.Color(planet.colors[1]).multiplyScalar(isRogue ? 0.008 : 0.012 + irradiance * 0.06);
+  const horizon = new THREE.Color(planet.atmosphere).multiplyScalar(isRogue ? 0.018 : 0.04 + irradiance * 0.24);
+  const lower = new THREE.Color(planet.colors[0]).multiplyScalar(isRogue ? 0.012 : 0.025 + irradiance * 0.1);
   const dome = new THREE.Mesh(
     new THREE.SphereGeometry(1380, 36, 20),
     new THREE.ShaderMaterial({
@@ -131,7 +133,7 @@ export function createSurfaceSky(planet, rng, celestialContext = {}) {
     });
   });
   for (const nearby of celestialContext.nearby || []) bodies.push(nearby);
-  if (!bodies.length) {
+  if (!bodies.length && !isRogue) {
     bodies.push({
       direction: new THREE.Vector3(-0.58, 0.5, -0.74),
       size: 34,
@@ -308,6 +310,18 @@ export function createWeatherSystem(planet, wind) {
       extent: 145,
       height: 105,
       opacity: range(rng, 0.34, 0.52)
+    }, wind));
+  }
+  if (planet.type === "rogue") {
+    systems.push(createDriftingParticles(rng, {
+      kind: "snow",
+      count: intRange(rng, 360, 620),
+      color: new THREE.Color("#a9bdd8"),
+      size: 1.45,
+      fallSpeed: range(rng, 5, 11),
+      extent: 165,
+      height: 115,
+      opacity: range(rng, 0.26, 0.44)
     }, wind));
   }
   if (planet.type === "crystal") {

@@ -11,13 +11,14 @@ export const SURFACE_TERRAIN_STEP = SURFACE_CHUNK_SIZE / SURFACE_TERRAIN_SEGMENT
 
 const HALF_CHUNK = SURFACE_CHUNK_SIZE / 2;
 const GRASS_TARGETS = {
-  jungle: [18000, 23000],
-  lush: [16000, 21000],
-  toxic: [9000, 12500],
-  ocean: [4800, 7200],
-  rocky: [900, 1500],
-  crystal: [650, 1100],
+  jungle: [9000, 12000],
+  lush: [8200, 10800],
+  toxic: [5000, 7000],
+  ocean: [2800, 4200],
+  rocky: [620, 980],
+  crystal: [440, 760],
   ice: [0, 0],
+  rogue: [0, 0],
   desert: [140, 300],
   barren: [60, 150]
 };
@@ -32,6 +33,13 @@ export class SurfaceChunkManager {
     this.exclusionZones = exclusionZones;
     this.chunks = new Map();
     this.currentChunk = { x: Number.NaN, z: Number.NaN };
+    this.lastPlayerPosition = null;
+    this.activeKeys = new Set();
+    this.preloadKeys = new Set();
+    this.queuedKeys = new Set();
+    this.generationQueue = [];
+    this.generationCooldown = 0;
+    this.listsDirty = false;
     this.water = surfaceWaterProfile(planet);
     this.waterSurface = this.water.enabled
       ? createWaterSurface(this.planet, SURFACE_CHUNK_SIZE * 3 + 12, this.water.level)
@@ -42,6 +50,10 @@ export class SurfaceChunkManager {
     }
     this.stats = {
       activeChunks: 0,
+      loadedChunks: 0,
+      queuedChunks: 0,
+      preloadedChunks: 0,
+      lastGenerationMs: 0,
       grassInstances: 0,
       frozenCoverInstances: 0,
       floraFeatures: 0
@@ -50,15 +62,19 @@ export class SurfaceChunkManager {
 
   update(playerPosition, time, delta) {
     const next = this.chunkFromPosition(playerPosition);
-    let listsChanged = false;
     if (next.x !== this.currentChunk.x || next.z !== this.currentChunk.z) {
       this.currentChunk = next;
-      listsChanged = this.refreshChunks();
+      this.scheduleActiveChunks(this.chunks.size === 0);
       if (this.waterSurface) {
         this.waterSurface.mesh.position.x = next.x * SURFACE_CHUNK_SIZE;
         this.waterSurface.mesh.position.z = next.z * SURFACE_CHUNK_SIZE;
       }
     }
+    const movementX = this.lastPlayerPosition ? playerPosition.x - this.lastPlayerPosition.x : 0;
+    const movementZ = this.lastPlayerPosition ? playerPosition.z - this.lastPlayerPosition.z : 0;
+    this.schedulePreload(playerPosition, movementX, movementZ);
+    this.lastPlayerPosition = playerPosition.clone();
+    this.processGenerationQueue(delta);
     for (const chunk of this.chunks.values()) {
       this.updateReveal(chunk, delta);
       if (chunk.grass?.material.userData.grassUniforms) {
@@ -70,6 +86,12 @@ export class SurfaceChunkManager {
       }
       updateFloraField(chunk.animated, time, this.wind, chunk.windUniforms);
     }
+    const listsChanged = this.listsDirty;
+    if (this.listsDirty) {
+      this.recalculateStats();
+      this.listsDirty = false;
+    }
+    this.updateStreamingStats();
     return listsChanged;
   }
 
@@ -80,7 +102,7 @@ export class SurfaceChunkManager {
     };
   }
 
-  refreshChunks() {
+  scheduleActiveChunks(initial = false) {
     const wanted = new Set();
     for (let dz = -1; dz <= 1; dz += 1) {
       for (let dx = -1; dx <= 1; dx += 1) {
@@ -88,14 +110,100 @@ export class SurfaceChunkManager {
         const z = this.currentChunk.z + dz;
         const key = `${x},${z}`;
         wanted.add(key);
-        if (!this.chunks.has(key)) this.createChunk(x, z);
+        if (initial && dx === 0 && dz === 0) {
+          if (!this.chunks.has(key)) {
+            this.createChunk(x, z);
+            this.generationCooldown = 0.05;
+          }
+        } else {
+          this.queueChunk(x, z, 0);
+        }
       }
     }
-    for (const [key, chunk] of this.chunks) {
-      if (!wanted.has(key)) this.removeChunk(key, chunk);
+    this.activeKeys = wanted;
+    this.trimChunks();
+  }
+
+  schedulePreload(playerPosition, movementX, movementZ) {
+    if (!Number.isFinite(this.currentChunk.x)) return;
+    if (movementX * movementX + movementZ * movementZ < 0.0001) return;
+    const centerX = this.currentChunk.x * SURFACE_CHUNK_SIZE;
+    const centerZ = this.currentChunk.z * SURFACE_CHUNK_SIZE;
+    const normalizedX = (playerPosition.x - centerX) / HALF_CHUNK;
+    const normalizedZ = (playerPosition.z - centerZ) / HALF_CHUNK;
+    const preload = new Set();
+    if (Math.abs(normalizedX) > 0.46 && Math.sign(movementX) === Math.sign(normalizedX)) {
+      const x = this.currentChunk.x + Math.sign(normalizedX) * 2;
+      for (let dz = -1; dz <= 1; dz += 1) {
+        const z = this.currentChunk.z + dz;
+        preload.add(`${x},${z}`);
+        this.queueChunk(x, z, 1);
+      }
     }
-    this.recalculateStats();
-    return true;
+    if (Math.abs(normalizedZ) > 0.46 && Math.sign(movementZ) === Math.sign(normalizedZ)) {
+      const z = this.currentChunk.z + Math.sign(normalizedZ) * 2;
+      for (let dx = -1; dx <= 1; dx += 1) {
+        const x = this.currentChunk.x + dx;
+        preload.add(`${x},${z}`);
+        this.queueChunk(x, z, 1);
+      }
+    }
+    this.preloadKeys = preload;
+    this.pruneGenerationQueue();
+    this.trimChunks();
+  }
+
+  pruneGenerationQueue() {
+    this.generationQueue = this.generationQueue.filter((job) => (
+      this.activeKeys.has(job.key) || this.preloadKeys.has(job.key)
+    ));
+    this.queuedKeys = new Set(this.generationQueue.map((job) => job.key));
+  }
+
+  queueChunk(x, z, priority) {
+    const key = `${x},${z}`;
+    if (this.chunks.has(key)) return;
+    if (this.queuedKeys.has(key)) {
+      const queued = this.generationQueue.find((job) => job.key === key);
+      if (queued) queued.priority = Math.min(queued.priority, priority);
+    } else {
+      this.queuedKeys.add(key);
+      this.generationQueue.push({ key, x, z, priority });
+    }
+    this.generationQueue.sort((a, b) => (
+      a.priority - b.priority ||
+      Math.max(Math.abs(a.x - this.currentChunk.x), Math.abs(a.z - this.currentChunk.z)) -
+      Math.max(Math.abs(b.x - this.currentChunk.x), Math.abs(b.z - this.currentChunk.z))
+    ));
+  }
+
+  processGenerationQueue(delta) {
+    this.generationCooldown = Math.max(0, this.generationCooldown - delta);
+    if (this.generationCooldown > 0) return;
+    while (this.generationQueue.length) {
+      const job = this.generationQueue.shift();
+      this.queuedKeys.delete(job.key);
+      if (!this.activeKeys.has(job.key) && !this.preloadKeys.has(job.key)) continue;
+      const started = typeof performance !== "undefined" ? performance.now() : Date.now();
+      this.createChunk(job.x, job.z);
+      const ended = typeof performance !== "undefined" ? performance.now() : Date.now();
+      this.stats.lastGenerationMs = ended - started;
+      this.generationCooldown = this.stats.lastGenerationMs > 8 ? 0.05 : 0.02;
+      break;
+    }
+  }
+
+  trimChunks() {
+    for (const [key, chunk] of this.chunks) {
+      if (!this.activeKeys.has(key) && !this.preloadKeys.has(key)) this.removeChunk(key, chunk);
+    }
+  }
+
+  updateStreamingStats() {
+    this.stats.activeChunks = [...this.activeKeys].filter((key) => this.chunks.has(key)).length;
+    this.stats.loadedChunks = this.chunks.size;
+    this.stats.queuedChunks = this.generationQueue.length;
+    this.stats.preloadedChunks = [...this.preloadKeys].filter((key) => this.chunks.has(key)).length;
   }
 
   createChunk(chunkX, chunkZ) {
@@ -163,6 +271,7 @@ export class SurfaceChunkManager {
     this.prepareReveal(chunk);
     this.scene.add(root);
     this.chunks.set(key, chunk);
+    this.listsDirty = true;
   }
 
   createTerrain(originX, originZ) {
@@ -250,7 +359,7 @@ export class SurfaceChunkManager {
   }
 
   createFrozenGroundCover(chunkX, chunkZ, originX, originZ, exclusionZones) {
-    if (this.planet.type !== "ice") return null;
+    if (this.planet.type !== "ice" && this.planet.type !== "rogue") return null;
     const rng = rngFrom(this.planet.seed, "frozen-ground-cover-v1", chunkX, chunkZ);
     const target = intRange(rng, FROZEN_COVER_TARGET[0], FROZEN_COVER_TARGET[1]);
     const geometry = new THREE.ConeGeometry(0.28, 1.05, 4);
@@ -363,6 +472,7 @@ export class SurfaceChunkManager {
     chunk.revealMaterials.length = 0;
     disposeObject(chunk.root);
     this.chunks.delete(key);
+    this.listsDirty = true;
   }
 
   getScannables() {
@@ -374,7 +484,6 @@ export class SurfaceChunkManager {
   }
 
   recalculateStats() {
-    this.stats.activeChunks = this.chunks.size;
     this.stats.grassInstances = [...this.chunks.values()]
       .reduce((total, chunk) => total + (chunk.grass?.count || 0), 0);
     this.stats.frozenCoverInstances = [...this.chunks.values()]
@@ -385,6 +494,10 @@ export class SurfaceChunkManager {
 
   dispose() {
     for (const [key, chunk] of this.chunks) this.removeChunk(key, chunk);
+    this.generationQueue.length = 0;
+    this.queuedKeys.clear();
+    this.activeKeys.clear();
+    this.preloadKeys.clear();
     if (this.waterSurface) {
       disposeObject(this.waterSurface.mesh);
       this.waterSurface = null;
@@ -398,7 +511,9 @@ export function surfaceWaterProfile(planet) {
       planet.type === "jungle" ? 38 :
         planet.type === "toxic" ? 24 : 0
   ));
-  if (planet.type === "ice" || planet.type === "desert") return { enabled: false, level: -Infinity };
+  if (planet.type === "ice" || planet.type === "desert" || planet.type === "rogue") {
+    return { enabled: false, level: -Infinity };
+  }
   if (planet.type === "ocean") return { enabled: true, level: 5 + coverage * 0.025 };
   if (planet.type === "jungle" || planet.type === "lush") {
     return { enabled: true, level: -4 + coverage * 0.065 };
@@ -415,13 +530,13 @@ export function surfaceWaterProfile(planet) {
 function createGrassClumpGeometry(rng) {
   const positions = [];
   const normals = [];
-  const blades = 9;
+  const blades = 11;
   for (let index = 0; index < blades; index += 1) {
     const angle = index / blades * Math.PI * 2 + range(rng, -0.3, 0.3);
-    const baseRadius = range(rng, 0.12, 0.48);
+    const baseRadius = range(rng, 0.16, 0.62);
     const baseX = Math.cos(angle) * baseRadius;
     const baseZ = Math.sin(angle) * baseRadius;
-    const width = range(rng, 0.04, 0.085);
+    const width = range(rng, 0.045, 0.095);
     const height = range(rng, 0.58, 1.18);
     const lean = range(rng, 0.12, 0.42);
     const sideX = Math.cos(angle + Math.PI / 2) * width;
@@ -484,10 +599,17 @@ function createGrassMaterial(planet, wind) {
 }
 
 function grassPalette(planet) {
-  if (planet.type === "jungle" || planet.type === "lush") return new THREE.Color("#91df62");
-  if (planet.type === "toxic") return new THREE.Color("#d5e84b");
-  if (planet.type === "ocean") return new THREE.Color(planet.colors[2]).lerp(new THREE.Color("#82d68a"), 0.64);
-  return new THREE.Color(planet.colors[0]).lerp(new THREE.Color(planet.colors[2]), 0.35).multiplyScalar(0.72);
+  const terrainBase = new THREE.Color(planet.colors[0]);
+  if (planet.type === "jungle" || planet.type === "lush") {
+    return terrainBase.clone().lerp(new THREE.Color(planet.colors[1]), 0.1).multiplyScalar(0.72);
+  }
+  if (planet.type === "toxic") {
+    return terrainBase.clone().lerp(new THREE.Color(planet.colors[1]), 0.12).multiplyScalar(0.74);
+  }
+  if (planet.type === "ocean") {
+    return terrainBase.clone().lerp(new THREE.Color(planet.colors[2]), 0.08).multiplyScalar(0.78);
+  }
+  return terrainBase.clone().lerp(new THREE.Color(planet.colors[2]), 0.08).multiplyScalar(0.7);
 }
 
 function insideExclusionZone(x, z, zones, padding = 0) {

@@ -40,9 +40,19 @@ export class UIManager {
     document.querySelector("#log-button").addEventListener("click", () => this.toggleLog());
     document.querySelector("#help-button").addEventListener("click", () => this.toggleHelp());
     document.querySelector("#mute-button").addEventListener("click", () => this.onMute?.());
+    document.querySelector("#fullscreen-button").addEventListener("click", () => this.toggleFullscreen());
     document.querySelector("#mobile-log-button").addEventListener("click", () => this.toggleLog());
     document.querySelector("#mobile-help-button").addEventListener("click", () => this.toggleHelp());
     document.querySelector("#mobile-mute-button").addEventListener("click", () => this.onMute?.());
+    document.querySelector("#mobile-fullscreen-button").addEventListener("click", () => this.toggleFullscreen());
+    document.addEventListener("fullscreenchange", () => {
+      this.updateFullscreenButtons();
+      this.onFullscreenChange?.();
+    });
+    document.addEventListener("webkitfullscreenchange", () => {
+      this.updateFullscreenButtons();
+      this.onFullscreenChange?.();
+    });
     document.querySelector("#clear-save").addEventListener("click", () => {
       if (window.confirm("Clear every scanned record for this universe seed?")) this.onClear?.();
     });
@@ -210,7 +220,7 @@ export class UIManager {
     }
     container.innerHTML = entries.map((entry) => {
       const meta = this.currentTab === "planets"
-        ? `${entry.type} · ${entry.species.length} biosignature${entry.species.length === 1 ? "" : "s"}`
+        ? `${entry.type} · ${entry.characteristics?.starSystem || "system unresolved"} · ${entry.species.length} biosignature${entry.species.length === 1 ? "" : "s"}`
         : this.currentTab === "species"
           ? `${entry.rarity} · ${entry.bodyType} · ${entry.planet}`
           : `${entry.rarity} · ${entry.language} · ${entry.planet}`;
@@ -280,11 +290,51 @@ export class UIManager {
     this.debug.classList.toggle("hidden");
   }
 
-  updateDebug({ chunk, activeChunks, chunkLimit = 27, fps, seed, mode }) {
+  async toggleFullscreen() {
+    const root = document.documentElement;
+    const active = document.fullscreenElement || document.webkitFullscreenElement;
+    try {
+      if (active) {
+        const exit = document.exitFullscreen || document.webkitExitFullscreen;
+        if (exit) await exit.call(document);
+      } else {
+        const request = root.requestFullscreen || root.webkitRequestFullscreen;
+        if (!request) {
+          this.toast("Fullscreen is not supported by this browser");
+          return;
+        }
+        await request.call(root, { navigationUI: "hide" });
+      }
+    } catch {
+      this.toast("Fullscreen could not be opened");
+    }
+  }
+
+  updateFullscreenButtons() {
+    const active = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+    for (const selector of ["#fullscreen-button", "#mobile-fullscreen-button"]) {
+      const button = document.querySelector(selector);
+      if (!button) continue;
+      button.textContent = active ? "×" : "⛶";
+      button.setAttribute("aria-label", active ? "Exit fullscreen" : "Enter fullscreen");
+    }
+  }
+
+  updateDebug({
+    chunk,
+    activeChunks,
+    chunkLimit = 27,
+    loadedChunks = activeChunks,
+    queuedChunks = 0,
+    lastGenerationMs = 0,
+    fps,
+    seed,
+    mode
+  }) {
     const coordinates = chunk.y === null || chunk.y === undefined
       ? `${chunk.x}, ${chunk.z}`
       : `${chunk.x}, ${chunk.y}, ${chunk.z}`;
-    this.debug.innerHTML = `MODE ${mode.toUpperCase()}<br>CHUNK ${coordinates}<br>ACTIVE ${activeChunks} / ${chunkLimit}<br>FPS ${fps}<br>SEED ${seed}`;
+    this.debug.innerHTML = `MODE ${mode.toUpperCase()}<br>CHUNK ${coordinates}<br>ACTIVE ${activeChunks} / ${chunkLimit}<br>LOADED ${loadedChunks} · QUEUED ${queuedChunks}<br>LAST GEN ${lastGenerationMs.toFixed(1)} ms<br>FPS ${fps}<br>SEED ${seed}`;
   }
 
   setMuted(muted) {

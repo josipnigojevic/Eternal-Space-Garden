@@ -71,12 +71,16 @@ export class DiscoveryStore {
         radius: `${Math.round(planet.radius)} survey units`,
         atmosphere: planet.atmosphereComposition,
         weather: planet.weather,
+        planetComposition: planet.composition || "Unresolved",
         primaryResources: planet.resources,
         surfaceHazard: planet.hazard,
         dayLength: `${planet.dayLength} standard hours`,
         estimatedAge: `${planet.age} billion years`,
-        parentStar: planet.star ? `${planet.star.name} · ${planet.star.typeLabel}` : "Unresolved",
-        orbitalDistance: `${Math.round(planet.orbitDistance || 0)} survey units`,
+        starSystem: planet.starSystem ? `${planet.starSystem} · ${planet.star.typeLabel}` : "None · Unbound",
+        parentStar: planet.star ? `${planet.star.name} · ${planet.star.typeLabel}` : "None",
+        orbitalDistance: planet.orbitDistance
+          ? `${Math.round(planet.orbitDistance)} survey units`
+          : "Unbound drift",
         stellarIrradiance: `${(planet.stellarIrradiance ?? 1).toFixed(2)} garden light`,
         waterCoverage: `${planet.waterCoverage}%`,
         rings: planet.rings ? "Present" : "None",

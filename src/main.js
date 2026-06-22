@@ -51,6 +51,7 @@ class EndlessStarGarden {
 
     this.ui.onStart = (seed) => this.start(seed);
     this.ui.onMute = () => this.ui.setMuted(this.audio.toggleMute());
+    this.ui.onFullscreenChange = () => window.setTimeout(() => this.resize(), 60);
     this.ui.onClear = () => {
       this.store.clear();
       this.ui.renderIndex();
@@ -93,6 +94,7 @@ class EndlessStarGarden {
           smokeMode === "surface-grass" ||
           smokeMode === "surface-water" ||
           smokeMode === "surface-dark" ||
+          smokeMode === "surface-rogue" ||
           smokeMode === "surface-settlement"
         ) {
           const home = this.universe.planets.find((object) => object.userData.planet.isHome);
@@ -103,6 +105,8 @@ class EndlessStarGarden {
                 ? "ocean"
                 : smokeMode === "surface-dark"
                   ? "ice"
+                  : smokeMode === "surface-rogue"
+                    ? "rogue"
                 : smokeBiome;
             if (requestedBiome && PLANET_TYPES[requestedBiome]) {
               const config = PLANET_TYPES[requestedBiome];
@@ -112,15 +116,27 @@ class EndlessStarGarden {
                 colors: config.colors,
                 atmosphere: config.atmosphere,
                 waterCoverage: requestedBiome === "ocean" ? 88 : requestedBiome === "jungle" ? 46 : requestedBiome === "toxic" ? 34 : home.userData.planet.waterCoverage,
-                stellarIrradiance: smokeMode === "surface-dark" ? 0.22 : home.userData.planet.stellarIrradiance,
-                temperature: smokeMode === "surface-dark" ? -82 : home.userData.planet.temperature
+                temperature: smokeMode === "surface-dark" ? -82 : smokeMode === "surface-rogue" ? -128 : home.userData.planet.temperature,
+                isRogue: smokeMode === "surface-rogue",
+                star: smokeMode === "surface-rogue" ? null : home.userData.planet.star,
+                starSystem: smokeMode === "surface-rogue" ? null : home.userData.planet.starSystem,
+                stellarIrradiance: smokeMode === "surface-rogue"
+                  ? 0.018
+                  : smokeMode === "surface-dark"
+                    ? 0.22
+                    : home.userData.planet.stellarIrradiance
               });
             }
             if (smokeMode === "surface-settlement") {
               home.userData.planet.settlement = generateSettlementData(home.userData.planet, true);
             }
             await this.land(home.userData.planet);
-            if (smokeMode === "surface-grass" || smokeMode === "surface-water" || smokeMode === "surface-dark") {
+            if (
+              smokeMode === "surface-grass" ||
+              smokeMode === "surface-water" ||
+              smokeMode === "surface-dark" ||
+              smokeMode === "surface-rogue"
+            ) {
               for (let frame = 0; frame < 180; frame += 1) this.surface.update(1 / 60);
             }
             if (smokeMode === "surface-settlement" && this.surface.settlementSystem) {
@@ -297,7 +313,12 @@ class EndlessStarGarden {
       this.ui.showScan({
         title: planet.name,
         body: planet.scan,
-        tags: [planet.typeLabel, `${planet.temperature}°C`, `${planet.gravity}g`, `${planet.species.length} biosignatures`]
+        tags: [
+          planet.typeLabel,
+          planet.starSystem ? `${planet.starSystem} system` : "unbound",
+          `${planet.temperature}°C`,
+          planet.composition
+        ]
       });
       if (fresh) {
         this.audio.sound("discovery");
@@ -340,8 +361,8 @@ class EndlessStarGarden {
       this.ship.visible = false;
       this.renderPass.scene = this.surface.scene;
       this.renderer.toneMappingExposure = THREE.MathUtils.clamp(
-        0.55 + (planet.stellarIrradiance ?? 1) * 0.18,
-        0.58,
+        0.42 + (planet.stellarIrradiance ?? 1) * 0.24,
+        planet.isRogue ? 0.4 : 0.46,
         0.84
       );
       this.bloom.strength = 0.38;
@@ -491,12 +512,16 @@ class EndlessStarGarden {
     if (this.started && elapsed - this.lastDebugUpdate > 0.25) {
       this.lastDebugUpdate = elapsed;
       const surfaceDebug = this.mode === "surface" && this.surface;
+      const streamStats = surfaceDebug ? this.surface.surfaceChunks.stats : this.universe.stats;
       this.ui.updateDebug({
         chunk: surfaceDebug
           ? { ...this.surface.surfaceChunks.currentChunk, y: null }
           : this.universe.currentChunk,
-        activeChunks: surfaceDebug ? this.surface.surfaceChunks.chunks.size : this.universe.chunks.size,
+        activeChunks: streamStats.activeChunks,
         chunkLimit: surfaceDebug ? this.surface.activeChunkLimit : 27,
+        loadedChunks: streamStats.loadedChunks,
+        queuedChunks: streamStats.queuedChunks,
+        lastGenerationMs: streamStats.lastGenerationMs,
         fps: this.frameTimes.length,
         seed: this.seed,
         mode: this.mode

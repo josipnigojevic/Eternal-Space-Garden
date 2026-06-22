@@ -24,7 +24,8 @@ const TERRAIN_PROFILES = {
   toxic: { broad: 48, ridge: 28, mountain: 52, detail: 8, broadFreq: 0.0017, ridgeFreq: 0.0048, mountainFreq: 0.0007 },
   desert: { broad: 46, ridge: 18, mountain: 66, detail: 6, broadFreq: 0.00125, ridgeFreq: 0.0032, mountainFreq: 0.00056 },
   rocky: { broad: 70, ridge: 45, mountain: 92, detail: 11, broadFreq: 0.0018, ridgeFreq: 0.005, mountainFreq: 0.00068 },
-  ice: { broad: 54, ridge: 36, mountain: 74, detail: 7, broadFreq: 0.00155, ridgeFreq: 0.0044, mountainFreq: 0.00062 }
+  ice: { broad: 54, ridge: 36, mountain: 74, detail: 7, broadFreq: 0.00155, ridgeFreq: 0.0044, mountainFreq: 0.00062 },
+  rogue: { broad: 68, ridge: 42, mountain: 88, detail: 8, broadFreq: 0.00148, ridgeFreq: 0.0046, mountainFreq: 0.00058 }
 };
 
 export class SurfaceWorld {
@@ -33,13 +34,16 @@ export class SurfaceWorld {
     this.camera = camera;
     this.input = input;
     this.celestialContext = celestialContext;
-    this.stellarIrradiance = THREE.MathUtils.clamp(planet.stellarIrradiance ?? 1, 0.18, 1.5);
+    this.stellarIrradiance = THREE.MathUtils.clamp(planet.stellarIrradiance ?? 1, 0.015, 1.6);
     this.wind = createWindSystem(planet);
     updateWindSystem(this.wind, 0);
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(planet.colors[1]).multiplyScalar(0.045 + this.stellarIrradiance * 0.055);
-    const biomeFog = planet.type === "jungle" ? 0.00118 : planet.type === "ocean" ? 0.00108 : 0.00098;
-    this.baseFogDensity = biomeFog * THREE.MathUtils.lerp(1.18, 0.92, Math.min(1, this.stellarIrradiance));
+    const isRogue = planet.isRogue || planet.type === "rogue";
+    this.scene.background = new THREE.Color(planet.colors[1]).multiplyScalar(
+      isRogue ? 0.012 : 0.024 + this.stellarIrradiance * 0.06
+    );
+    const biomeFog = isRogue ? 0.00135 : planet.type === "jungle" ? 0.00118 : planet.type === "ocean" ? 0.00108 : 0.00098;
+    this.baseFogDensity = biomeFog * THREE.MathUtils.lerp(1.24, 0.9, Math.min(1, this.stellarIrradiance));
     this.scene.fog = new THREE.FogExp2(
       this.scene.background.clone().lerp(new THREE.Color(planet.atmosphere), 0.19),
       this.baseFogDensity
@@ -85,27 +89,33 @@ export class SurfaceWorld {
   }
 
   buildLighting() {
-    const readableLight = THREE.MathUtils.clamp(this.stellarIrradiance, 0.24, 1.35);
+    const isRogue = this.planet.isRogue || this.planet.type === "rogue";
+    const readableLight = THREE.MathUtils.clamp(this.stellarIrradiance, 0.015, 1.45);
     this.scene.add(new THREE.HemisphereLight(
       this.planet.atmosphere,
       this.planet.colors[1],
-      0.32 + readableLight * 0.78
+      (isRogue ? 0.035 : 0.1) + readableLight * 0.72
     ));
-    const starColor = this.planet.star?.color || 0xfff1dc;
-    const sun = new THREE.DirectionalLight(starColor, 0.38 + readableLight * 1.65);
-    if (this.celestialContext.star?.direction) {
+    if (this.planet.star && this.celestialContext.star?.direction) {
+      const starColor = this.planet.star.color;
+      const sun = new THREE.DirectionalLight(starColor, 0.035 + readableLight * 1.9);
       const direction = this.celestialContext.star.direction.clone();
       direction.y = Math.abs(direction.y) + 0.28;
       sun.position.copy(direction.normalize().multiplyScalar(620));
-    } else {
-      sun.position.set(-280, 420, 160);
+      sun.castShadow = false;
+      this.scene.add(sun);
     }
-    sun.castShadow = false;
-    this.scene.add(sun);
-    const horizon = new THREE.PointLight(this.planet.atmosphere, 0.5 + readableLight * 1.25, 940);
+    const horizon = new THREE.PointLight(
+      this.planet.atmosphere,
+      (isRogue ? 0.035 : 0.12) + readableLight * 0.72,
+      940
+    );
     horizon.position.set(460, 105, -580);
     this.scene.add(horizon);
-    const fill = new THREE.DirectionalLight(this.planet.colors[2], 0.14 + readableLight * 0.28);
+    const fill = new THREE.DirectionalLight(
+      this.planet.colors[2],
+      (isRogue ? 0.025 : 0.06) + readableLight * 0.2
+    );
     fill.position.set(220, 90, 320);
     this.scene.add(fill);
   }
@@ -285,19 +295,19 @@ export class SurfaceWorld {
       drone.add(hoverJet);
     });
 
-    const light = new THREE.PointLight(0x81ffe0, 0.45, 16);
-    light.position.z = 1.5;
+    const light = new THREE.PointLight(0x81ffe0, this.stellarIrradiance < 0.62 ? 82 : 0.45, 42, 1.18);
+    light.position.set(0, -0.8, 2.8);
     drone.add(light);
     const flashlightTarget = new THREE.Object3D();
     flashlightTarget.position.set(0, -3.5, 34);
     drone.add(flashlightTarget);
     const flashlight = new THREE.SpotLight(
       0xc8fff4,
-      this.stellarIrradiance < 0.58 ? 62 : 0,
-      108,
-      0.46,
-      0.78,
-      1.05
+      this.stellarIrradiance < 0.62 ? 118 : 0,
+      138,
+      0.5,
+      0.84,
+      0.92
     );
     flashlight.position.set(0, 0.12, 1.72);
     flashlight.target = flashlightTarget;
@@ -305,8 +315,9 @@ export class SurfaceWorld {
     drone.add(flashlight);
     drone.userData.rotors = rotors;
     drone.userData.lens = lens;
+    drone.userData.flashlightFill = light;
     drone.userData.flashlight = flashlight;
-    drone.userData.flashlightEnabled = this.stellarIrradiance < 0.58;
+    drone.userData.flashlightEnabled = this.stellarIrradiance < 0.62;
     return drone;
   }
 
@@ -318,11 +329,19 @@ export class SurfaceWorld {
       this.drone.userData.flashlightEnabled = !this.drone.userData.flashlightEnabled;
     }
     const flashlightTargetIntensity = this.drone.userData.flashlightEnabled
-      ? THREE.MathUtils.lerp(48, 82, 1 - Math.min(1, this.stellarIrradiance))
+      ? THREE.MathUtils.lerp(84, 158, 1 - Math.min(1, this.stellarIrradiance))
       : 0;
     this.drone.userData.flashlight.intensity = THREE.MathUtils.damp(
       this.drone.userData.flashlight.intensity,
       flashlightTargetIntensity,
+      8,
+      delta
+    );
+    this.drone.userData.flashlightFill.intensity = THREE.MathUtils.damp(
+      this.drone.userData.flashlightFill.intensity,
+      this.drone.userData.flashlightEnabled
+        ? THREE.MathUtils.lerp(66, 104, 1 - Math.min(1, this.stellarIrradiance))
+        : 0.45,
       8,
       delta
     );

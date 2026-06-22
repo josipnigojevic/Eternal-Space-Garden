@@ -81,6 +81,21 @@ export function generateStarData(worldSeed, chunkX, chunkY, chunkZ, isHome = fal
   };
 }
 
+export function generateSystemPlanetCount(star, rng, isHome = false) {
+  if (isHome) return 4;
+  const ranges = {
+    "red-dwarf": [2, 4],
+    "yellow-dwarf": [3, 5],
+    "white-star": [3, 5],
+    "red-giant": [4, 6],
+    "white-dwarf": [1, 3]
+  };
+  const [minimum, maximum] = ranges[star.type] || [2, 4];
+  const roll = rng();
+  const shaped = Math.pow(roll, 0.72);
+  return minimum + Math.min(maximum - minimum, Math.floor(shaped * (maximum - minimum + 1)));
+}
+
 export function createStarMesh(data) {
   const group = new THREE.Group();
   group.name = data.name;

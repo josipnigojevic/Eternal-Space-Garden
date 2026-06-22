@@ -1,10 +1,15 @@
 import * as THREE from "three";
 import { chance, intRange, pick, range, rngFrom } from "../core/random.js";
 import { createPlanetMesh, generatePlanetData, updatePlanetMesh } from "./planets.js";
-import { createStarMesh, generateStarData, updateStarMesh } from "./stars.js";
+import {
+  createStarMesh,
+  generateStarData,
+  generateSystemPlanetCount,
+  updateStarMesh
+} from "./stars.js";
 import { disposeObject } from "./dispose.js";
 
-export const CHUNK_SIZE = 24000;
+export const CHUNK_SIZE = 42000;
 export const ACTIVE_CHUNK_COUNT = 27;
 
 const HALF_CHUNK = CHUNK_SIZE / 2;
@@ -21,6 +26,20 @@ export class Universe {
     this.scannables = [];
     this.colliders = [];
     this.currentChunk = { x: Number.NaN, y: Number.NaN, z: Number.NaN };
+    this.lastPlayerPosition = null;
+    this.activeKeys = new Set();
+    this.preloadKeys = new Set();
+    this.queuedKeys = new Set();
+    this.generationQueue = [];
+    this.generationCooldown = 0;
+    this.listsDirty = false;
+    this.stats = {
+      activeChunks: 0,
+      loadedChunks: 0,
+      queuedChunks: 0,
+      preloadedChunks: 0,
+      lastGenerationMs: 0
+    };
     this.shared = this.createSharedMaterials();
   }
 
@@ -59,8 +78,14 @@ export class Universe {
       next.z !== this.currentChunk.z
     ) {
       this.currentChunk = next;
-      this.refreshChunks();
+      this.scheduleActiveChunks(this.chunks.size === 0);
     }
+    const movement = this.lastPlayerPosition
+      ? playerPosition.clone().sub(this.lastPlayerPosition)
+      : new THREE.Vector3();
+    this.schedulePreload(playerPosition, movement);
+    this.lastPlayerPosition = playerPosition.clone();
+    this.processGenerationQueue(delta);
 
     for (const chunk of this.chunks.values()) {
       this.updateChunkReveal(chunk, delta);
@@ -70,8 +95,11 @@ export class Universe {
       chunk.stars.forEach((star) => updateStarMesh(star, time, delta));
       chunk.planets.forEach((planet) => {
         const orbit = planet.userData.orbit;
-        if (orbit) {
-          orbit.angle += orbit.speed * delta;
+        const drift = planet.userData.drift;
+        if (drift) {
+          setDriftPosition(planet.position, drift, time);
+        } else if (orbit) {
+          orbit.angle = orbit.phase + time * orbit.speed;
           setOrbitalPosition(planet.position, orbit);
         }
         updatePlanetMesh(planet, time, delta);
@@ -81,9 +109,14 @@ export class Universe {
         object.position.y = object.userData.baseY + Math.sin(time * 0.5 + object.userData.phase) * object.userData.floatAmount;
       });
     }
+    if (this.listsDirty) {
+      this.rebuildObjectLists();
+      this.listsDirty = false;
+    }
+    this.updateStats();
   }
 
-  refreshChunks() {
+  scheduleActiveChunks(initial = false) {
     const wanted = new Set();
     for (let dy = -1; dy <= 1; dy += 1) {
       for (let dz = -1; dz <= 1; dz += 1) {
@@ -93,15 +126,110 @@ export class Universe {
           const z = this.currentChunk.z + dz;
           const key = this.chunkKey(x, y, z);
           wanted.add(key);
-          if (!this.chunks.has(key)) this.createChunk(x, y, z);
+          if (initial && dx === 0 && dy === 0 && dz === 0) {
+            if (!this.chunks.has(key)) {
+              this.createChunk(x, y, z);
+              this.generationCooldown = 0.05;
+            }
+          } else {
+            this.queueChunk(x, y, z, 0);
+          }
         }
       }
     }
+    this.activeKeys = wanted;
+    this.trimChunks();
+  }
 
-    for (const [key, chunk] of this.chunks) {
-      if (!wanted.has(key)) this.removeChunk(key, chunk);
+  schedulePreload(playerPosition, movement) {
+    if (!Number.isFinite(this.currentChunk.x)) return;
+    if (movement.lengthSq() < 0.0001) return;
+    const center = new THREE.Vector3(
+      this.currentChunk.x * CHUNK_SIZE,
+      this.currentChunk.y * CHUNK_SIZE,
+      this.currentChunk.z * CHUNK_SIZE
+    );
+    const normalized = playerPosition.clone().sub(center).multiplyScalar(1 / HALF_CHUNK);
+    const directions = [];
+    if (Math.abs(normalized.x) > 0.5 && Math.sign(movement.x) === Math.sign(normalized.x)) {
+      directions.push({ axis: "x", sign: Math.sign(normalized.x) });
     }
-    this.rebuildObjectLists();
+    if (Math.abs(normalized.y) > 0.5 && Math.sign(movement.y) === Math.sign(normalized.y)) {
+      directions.push({ axis: "y", sign: Math.sign(normalized.y) });
+    }
+    if (Math.abs(normalized.z) > 0.5 && Math.sign(movement.z) === Math.sign(normalized.z)) {
+      directions.push({ axis: "z", sign: Math.sign(normalized.z) });
+    }
+    const preload = new Set();
+    for (const direction of directions) {
+      for (let a = -1; a <= 1; a += 1) {
+        for (let b = -1; b <= 1; b += 1) {
+          const coords = { ...this.currentChunk };
+          coords[direction.axis] += direction.sign * 2;
+          const otherAxes = ["x", "y", "z"].filter((axis) => axis !== direction.axis);
+          coords[otherAxes[0]] += a;
+          coords[otherAxes[1]] += b;
+          const key = this.chunkKey(coords.x, coords.y, coords.z);
+          preload.add(key);
+          this.queueChunk(coords.x, coords.y, coords.z, 1);
+        }
+      }
+    }
+    this.preloadKeys = preload;
+    this.pruneGenerationQueue();
+    this.trimChunks();
+  }
+
+  pruneGenerationQueue() {
+    this.generationQueue = this.generationQueue.filter((job) => (
+      this.activeKeys.has(job.key) || this.preloadKeys.has(job.key)
+    ));
+    this.queuedKeys = new Set(this.generationQueue.map((job) => job.key));
+  }
+
+  queueChunk(x, y, z, priority) {
+    const key = this.chunkKey(x, y, z);
+    if (this.chunks.has(key)) return;
+    if (this.queuedKeys.has(key)) {
+      const queued = this.generationQueue.find((job) => job.key === key);
+      if (queued) queued.priority = Math.min(queued.priority, priority);
+    } else {
+      this.queuedKeys.add(key);
+      this.generationQueue.push({ key, x, y, z, priority });
+    }
+    this.generationQueue.sort((a, b) => (
+      a.priority - b.priority ||
+      chunkDistance(a, this.currentChunk) - chunkDistance(b, this.currentChunk)
+    ));
+  }
+
+  processGenerationQueue(delta) {
+    this.generationCooldown = Math.max(0, this.generationCooldown - delta);
+    if (this.generationCooldown > 0) return;
+    while (this.generationQueue.length) {
+      const job = this.generationQueue.shift();
+      this.queuedKeys.delete(job.key);
+      if (!this.activeKeys.has(job.key) && !this.preloadKeys.has(job.key)) continue;
+      const started = typeof performance !== "undefined" ? performance.now() : Date.now();
+      this.createChunk(job.x, job.y, job.z);
+      const ended = typeof performance !== "undefined" ? performance.now() : Date.now();
+      this.stats.lastGenerationMs = ended - started;
+      this.generationCooldown = this.stats.lastGenerationMs > 8 ? 0.045 : 0.018;
+      break;
+    }
+  }
+
+  trimChunks() {
+    for (const [key, chunk] of this.chunks) {
+      if (!this.activeKeys.has(key) && !this.preloadKeys.has(key)) this.removeChunk(key, chunk);
+    }
+  }
+
+  updateStats() {
+    this.stats.activeChunks = [...this.activeKeys].filter((key) => this.chunks.has(key)).length;
+    this.stats.loadedChunks = this.chunks.size;
+    this.stats.queuedChunks = this.generationQueue.length;
+    this.stats.preloadedChunks = [...this.preloadKeys].filter((key) => this.chunks.has(key)).length;
   }
 
   chunkKey(x, y, z) {
@@ -137,10 +265,14 @@ export class Universe {
     this.createNebula(group, rng, chunk);
 
     const isHome = chunkX === 0 && chunkY === 0 && chunkZ === 0;
-    const planetRoll = rng();
-    const planetCount = isHome ? 2 : planetRoll < 0.5 ? 0 : planetRoll < 0.9 ? 1 : 2;
-    if (planetCount > 0) {
-      this.createStellarSystem(group, chunk, rng, chunkX, chunkY, chunkZ, planetCount, isHome);
+    const hasSystem = isHome || chance(rng, 0.48);
+    if (hasSystem) {
+      const starData = generateStarData(this.seed, chunkX, chunkY, chunkZ, isHome);
+      const planetCount = generateSystemPlanetCount(starData, rng, isHome);
+      this.createStellarSystem(group, chunk, rng, chunkX, chunkY, chunkZ, planetCount, isHome, starData);
+    }
+    if (chance(rng, hasSystem ? 0.025 : 0.1)) {
+      this.createRoguePlanet(group, chunk, rng, chunkX, chunkY, chunkZ);
     }
 
     this.createGardenStructures(group, chunk, rng);
@@ -150,10 +282,10 @@ export class Universe {
     this.prepareChunkReveal(chunk);
     this.scene.add(group);
     this.chunks.set(key, chunk);
+    this.listsDirty = true;
   }
 
-  createStellarSystem(group, chunk, rng, chunkX, chunkY, chunkZ, planetCount, isHome) {
-    const starData = generateStarData(this.seed, chunkX, chunkY, chunkZ, isHome);
+  createStellarSystem(group, chunk, rng, chunkX, chunkY, chunkZ, planetCount, isHome, starData) {
     const starPosition = isHome
       ? new THREE.Vector3(4300, 0, -1500)
       : new THREE.Vector3(range(rng, -420, 420), range(rng, -360, 360), range(rng, -420, 420));
@@ -177,8 +309,8 @@ export class Universe {
       const nominalOrbit = guaranteed
         ? 4300
         : Math.max(
-          previousExtent + 1250,
-          starData.radius + 3300 + index * 4300 + range(rng, -260, 260)
+          previousExtent + 720,
+          starData.radius + 2900 + index * 3350 + range(rng, -240, 240)
         );
       const data = generatePlanetData(
         this.seed,
@@ -190,7 +322,7 @@ export class Universe {
         { star: starData, orbitDistance: nominalOrbit }
       );
       const placementRadius = data.systemRadius + 90;
-      const orbitDistance = Math.max(nominalOrbit, previousExtent + placementRadius + 420);
+      const orbitDistance = Math.max(nominalOrbit, previousExtent + placementRadius + 260);
       const starOffset = Math.max(Math.abs(starPosition.x), Math.abs(starPosition.y), Math.abs(starPosition.z));
       if (starOffset + orbitDistance + placementRadius > HALF_CHUNK - MAJOR_OBJECT_GAP) continue;
       let angle = guaranteed ? Math.PI : rng() * Math.PI * 2;
@@ -226,6 +358,7 @@ export class Universe {
         center: starPosition.clone(),
         radius: orbitDistance,
         angle,
+        phase: angle,
         inclination,
         speed: range(rng, 0.00016, 0.00046) / Math.sqrt(Math.max(1, orbitDistance / 4000))
       };
@@ -243,6 +376,44 @@ export class Universe {
       }
       previousExtent = orbitDistance + placementRadius;
     }
+  }
+
+  createRoguePlanet(group, chunk, rng, chunkX, chunkY, chunkZ) {
+    const data = generatePlanetData(
+      this.seed,
+      chunkX,
+      chunkY,
+      chunkZ,
+      90,
+      false,
+      { rogue: true }
+    );
+    const driftRadius = range(rng, 260, 720);
+    const placementRadius = data.systemRadius + driftRadius + 120;
+    const position = this.findSafePlacement(chunk, rng, placementRadius);
+    if (!position) return;
+    const planet = createPlanetMesh(data);
+    planet.position.copy(position);
+    const axisA = new THREE.Vector3(range(rng, -1, 1), range(rng, -0.55, 0.55), range(rng, -1, 1)).normalize();
+    const axisB = new THREE.Vector3().crossVectors(axisA, new THREE.Vector3(0.21, 1, -0.34)).normalize();
+    planet.userData.drift = {
+      origin: position.clone(),
+      axisA,
+      axisB,
+      radiusA: driftRadius,
+      radiusB: driftRadius * range(rng, 0.38, 0.72),
+      speed: range(rng, 0.004, 0.009),
+      phase: rng() * Math.PI * 2
+    };
+    group.add(planet);
+    chunk.planets.push(planet);
+    chunk.scannables.push(planet);
+    chunk.colliders.push({
+      object: planet,
+      radius: data.radius + 8,
+      label: `${data.name} · unbound`,
+      kind: "rogue-planet"
+    });
   }
 
   findSafePlacement(chunk, rng, radius, fixed = null) {
@@ -611,6 +782,7 @@ export class Universe {
     chunk.nebulaMaterials.length = 0;
     disposeObject(chunk.group);
     this.chunks.delete(key);
+    this.listsDirty = true;
   }
 
   rebuildObjectLists() {
@@ -667,6 +839,10 @@ export class Universe {
 
   dispose() {
     for (const [key, chunk] of this.chunks) this.removeChunk(key, chunk);
+    this.generationQueue.length = 0;
+    this.queuedKeys.clear();
+    this.activeKeys.clear();
+    this.preloadKeys.clear();
     Object.values(this.shared).forEach((material) => material.dispose());
   }
 }
@@ -680,4 +856,20 @@ function setOrbitalPosition(target, orbit) {
     orbit.center.z + sin * Math.cos(orbit.inclination) * orbit.radius
   );
   return target;
+}
+
+function setDriftPosition(target, drift, time) {
+  const angle = drift.phase + time * drift.speed;
+  target.copy(drift.origin)
+    .addScaledVector(drift.axisA, Math.cos(angle) * drift.radiusA)
+    .addScaledVector(drift.axisB, Math.sin(angle) * drift.radiusB);
+  return target;
+}
+
+function chunkDistance(chunk, center) {
+  return Math.max(
+    Math.abs(chunk.x - center.x),
+    Math.abs(chunk.y - center.y),
+    Math.abs(chunk.z - center.z)
+  );
 }

@@ -51,6 +51,12 @@ export const PLANET_TYPES = {
     colors: ["#6b407c", "#d886ad", "#ffc98f"],
     atmosphere: "#f2a9ff",
     words: ["silken storms", "floating seas", "diamond weather"]
+  },
+  rogue: {
+    label: "Rogue Planet",
+    colors: ["#111728", "#27324c", "#7082a6"],
+    atmosphere: "#61718d",
+    words: ["starless glaciers", "wandering night plains", "frozen impact gardens"]
   }
 };
 
@@ -78,6 +84,17 @@ const HAZARDS = [
   "micro-meteor activity", "gravity shear", "acidic oceans", "rapid weather shifts", "thin atmosphere", "spore saturation",
   "volcanic lightning", "hallucinogenic aerosols", "moving terrain", "orbital debris", "unknown temporal effects", "none detected"
 ];
+const COMPOSITIONS = {
+  rocky: ["silicate rock", "iron-rich crust", "carbon-heavy geology", "mineral glass"],
+  ice: ["frozen volatiles", "methane ice", "water ice over silicate rock", "ammonia-rich cryogenic crust"],
+  jungle: ["organic sediment", "silicate rock beneath living soil", "iron-rich crust with deep aquifers", "carbon-heavy geology"],
+  ocean: ["oceanic crust", "mineral-rich basalt beneath global water", "organic sediment", "hydrated silicate mantle"],
+  crystal: ["crystalline mantle", "mineral glass", "piezoelectric silicates", "rare-earth crystal lattice"],
+  desert: ["silicate rock", "iron-rich crust", "mineral glass", "carbon-heavy geology"],
+  toxic: ["toxic mineral deposits", "sulfur-rich silicate rock", "heavy-metal crust", "volatile mineral glass"],
+  gas: ["hydrogen-helium envelope", "metallic hydrogen depths", "ammonia cloud strata", "carbon-rich compressed atmosphere"],
+  rogue: ["methane ice", "frozen volatiles", "carbon-heavy geology", "iron-rich crust beneath starless ice"]
+};
 
 export function generatePlanetData(
   worldSeed,
@@ -90,20 +107,27 @@ export function generatePlanetData(
 ) {
   const seed = `${worldSeed}:${chunkX}:${chunkY}:${chunkZ}:planet:${index}`;
   const rng = rngFrom(seed);
-  const star = stellarContext?.star || null;
-  const orbitDistance = stellarContext?.orbitDistance || 3900;
+  const isRogue = Boolean(stellarContext?.rogue);
+  const star = isRogue ? null : stellarContext?.star || null;
+  const orbitDistance = isRogue ? null : stellarContext?.orbitDistance || 3900;
   const normalizedOrbit = star ? orbitDistance / star.habitableOrbit : 1;
-  const stellarIrradiance = THREE.MathUtils.clamp(1 / (normalizedOrbit * normalizedOrbit), 0.16, 1.65);
+  const stellarIrradiance = isRogue
+    ? 0.018
+    : THREE.MathUtils.clamp(1 / Math.pow(normalizedOrbit, 2.22), 0.035, 1.8);
   const modeledTemperature = Math.round(THREE.MathUtils.clamp(
-    18 + (1 / Math.max(0.42, normalizedOrbit) - 1) * 130 + range(rng, -16, 16),
+    20 + (1 / Math.max(0.42, normalizedOrbit) - 1) * 165 + range(rng, -14, 14),
     -185,
     165
   ));
-  const temperature = guaranteed ? Math.round(range(rng, 18, 29)) : modeledTemperature;
-  const type = guaranteed ? "jungle" : selectPlanetType(rng, temperature);
+  const temperature = isRogue
+    ? Math.round(range(rng, -168, -72))
+    : guaranteed
+      ? Math.round(range(rng, 18, 29))
+      : modeledTemperature;
+  const type = isRogue ? "rogue" : guaranteed ? "jungle" : selectPlanetType(rng, temperature);
   const config = PLANET_TYPES[type];
   const radius = type === "gas" ? range(rng, 1100, 1480) : range(rng, 620, 980);
-  const speciesCount = type === "gas" ? intRange(rng, 0, 1) : intRange(rng, 1, 3);
+  const speciesCount = type === "gas" || isRogue ? intRange(rng, 0, 1) : intRange(rng, 1, 3);
   const species = generateSpecies(seed, speciesCount);
   const descriptor = pick(rng, config.words);
   const atmosphereComposition = pick(rng, ATMOSPHERES);
@@ -118,7 +142,9 @@ export function generatePlanetData(
       ? intRange(rng, 30, 88)
       : type === "jungle"
         ? intRange(rng, 32, 72)
-        : intRange(rng, 0, 68);
+        : isRogue
+          ? intRange(rng, 0, 18)
+          : intRange(rng, 0, 68);
   const rings = type === "gas" || chance(rng, 0.26);
   const moonCount = type === "gas" ? intRange(rng, 1, 3) : intRange(rng, 0, 2);
   const moonRng = rngFrom(seed, "moons");
@@ -140,6 +166,8 @@ export function generatePlanetData(
   const ringExtent = rings ? radius * 2.08 : radius * 1.08;
   const moonExtent = moonSpecs.reduce((largest, moon) => Math.max(largest, moon.orbit + moon.radius), 0);
   const systemRadius = Math.max(ringExtent, moonExtent, radius * 1.12);
+  const composition = pick(rng, COMPOSITIONS[type] || COMPOSITIONS.rocky);
+  const systemLabel = star ? `${star.name} system` : isRogue ? "Unbound / Rogue" : "Unresolved";
   const planet = {
     id: `planet:${chunkX}:${chunkY}:${chunkZ}:${index}`,
     seed,
@@ -160,10 +188,13 @@ export function generatePlanetData(
     moonSpecs,
     systemRadius,
     species,
-    scan: `${config.label} with ${descriptor} beneath ${atmosphereComposition} skies. ${capitalize(weather)} dominates the climate. ${star ? `Its ${orbitDistance.toFixed(0)}-unit orbit around ${star.name} produces an estimated mean temperature of ${temperature}°C. ` : ""}Atmospheric models suggest ${speciesCount ? `${speciesCount} stable biosignature${speciesCount > 1 ? "s" : ""}` : "no confirmed surface biosphere"}.`,
+    scan: `${config.label} with ${descriptor} beneath ${atmosphereComposition} skies. ${capitalize(weather)} dominates the climate. ${star ? `Its ${orbitDistance.toFixed(0)}-unit orbit around ${star.name} produces an estimated mean temperature of ${temperature}°C. ` : isRogue ? "No parent star is detected; the world drifts through interstellar night. " : ""}Planet Composition: ${composition}. Atmospheric models suggest ${speciesCount ? `${speciesCount} stable biosignature${speciesCount > 1 ? "s" : ""}` : "no confirmed surface biosphere"}.`,
     temperature,
     orbitDistance,
     stellarIrradiance,
+    composition,
+    starSystem: star ? star.name : null,
+    isRogue,
     star: star ? {
       id: star.id,
       name: star.name,
@@ -182,7 +213,7 @@ export function generatePlanetData(
     age,
     waterCoverage
   };
-  planet.settlement = generateSettlementData(planet);
+  planet.settlement = isRogue ? null : generateSettlementData(planet);
   return planet;
 }
 
