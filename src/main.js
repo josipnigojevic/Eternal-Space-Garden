@@ -24,7 +24,7 @@ class EndlessStarGarden {
     this.renderer.toneMappingExposure = 1.12;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
-    this.camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.1, 18000);
+    this.camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.1, 90000);
     this.scene = this.createSpaceScene();
     this.input = new InputManager(this.canvas);
     this.audio = new AudioManager();
@@ -73,10 +73,26 @@ class EndlessStarGarden {
             this.universe.update(this.ship.position, frame / 60, 1 / 60);
           }
         }
+        if (smokeMode === "space-star") {
+          const star = this.universe.stars.find((object) => object.userData.star.id === "star:0:0:0");
+          if (star) {
+            const position = new THREE.Vector3();
+            star.getWorldPosition(position);
+            this.ship.position.copy(position).add(new THREE.Vector3(0, 30, star.userData.star.radius + 920));
+            this.flight.yaw = Math.PI;
+            this.flight.speed = 0;
+            this.camera.position.copy(this.ship.position).add(new THREE.Vector3(0, 24, 72));
+            this.camera.lookAt(position);
+            for (let frame = 0; frame < 240; frame += 1) {
+              this.universe.update(this.ship.position, frame / 60, 1 / 60);
+            }
+          }
+        }
         if (
           smokeMode === "surface" ||
           smokeMode === "surface-grass" ||
           smokeMode === "surface-water" ||
+          smokeMode === "surface-dark" ||
           smokeMode === "surface-settlement"
         ) {
           const home = this.universe.planets.find((object) => object.userData.planet.isHome);
@@ -85,6 +101,8 @@ class EndlessStarGarden {
               ? "jungle"
               : smokeMode === "surface-water"
                 ? "ocean"
+                : smokeMode === "surface-dark"
+                  ? "ice"
                 : smokeBiome;
             if (requestedBiome && PLANET_TYPES[requestedBiome]) {
               const config = PLANET_TYPES[requestedBiome];
@@ -93,14 +111,16 @@ class EndlessStarGarden {
                 typeLabel: config.label,
                 colors: config.colors,
                 atmosphere: config.atmosphere,
-                waterCoverage: requestedBiome === "ocean" ? 88 : requestedBiome === "jungle" ? 46 : requestedBiome === "toxic" ? 34 : home.userData.planet.waterCoverage
+                waterCoverage: requestedBiome === "ocean" ? 88 : requestedBiome === "jungle" ? 46 : requestedBiome === "toxic" ? 34 : home.userData.planet.waterCoverage,
+                stellarIrradiance: smokeMode === "surface-dark" ? 0.22 : home.userData.planet.stellarIrradiance,
+                temperature: smokeMode === "surface-dark" ? -82 : home.userData.planet.temperature
               });
             }
             if (smokeMode === "surface-settlement") {
               home.userData.planet.settlement = generateSettlementData(home.userData.planet, true);
             }
             await this.land(home.userData.planet);
-            if (smokeMode === "surface-grass" || smokeMode === "surface-water") {
+            if (smokeMode === "surface-grass" || smokeMode === "surface-water" || smokeMode === "surface-dark") {
               for (let frame = 0; frame < 180; frame += 1) this.surface.update(1 / 60);
             }
             if (smokeMode === "surface-settlement" && this.surface.settlementSystem) {
@@ -134,7 +154,7 @@ class EndlessStarGarden {
   createSpaceScene() {
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x02030b);
-    scene.fog = new THREE.FogExp2(0x03040d, 0.000042);
+    scene.fog = new THREE.FogExp2(0x03040d, 0.000011);
     scene.add(new THREE.HemisphereLight(0x8799d5, 0x090914, 1.45));
     const light = new THREE.DirectionalLight(0xffe7cf, 2.8);
     light.position.set(-600, 800, 400);
@@ -206,10 +226,11 @@ class EndlessStarGarden {
     const nearest = this.universe.nearest(this.ship.position, 360);
     if (nearest) {
       const planet = nearest.object.userData.planet;
+      const star = nearest.object.userData.star;
       const anomaly = nearest.object.userData.anomaly;
       this.ui.setNearby({
-        kind: planet ? planet.typeLabel.toUpperCase() : "RARE ANOMALY",
-        name: planet ? planet.name : anomaly.name,
+        kind: planet ? planet.typeLabel.toUpperCase() : star ? star.typeLabel.toUpperCase() : "RARE ANOMALY",
+        name: planet ? planet.name : star ? star.name : anomaly.name,
         land: Boolean(planet && nearest.distance < 105)
       });
     } else {
@@ -226,7 +247,11 @@ class EndlessStarGarden {
       this.ui.setRadar(this.universe.scannables.map((object) => {
         const worldPosition = new THREE.Vector3();
         object.getWorldPosition(worldPosition);
-        return { worldPosition, planet: object.userData.planet };
+        return {
+          worldPosition,
+          planet: object.userData.planet,
+          star: object.userData.star
+        };
       }), this.ship.position);
     }
   }
@@ -264,6 +289,7 @@ class EndlessStarGarden {
       return;
     }
     const planet = nearest.object.userData.planet;
+    const star = nearest.object.userData.star;
     const anomaly = nearest.object.userData.anomaly;
     this.audio.sound("scan");
     if (planet) {
@@ -278,6 +304,12 @@ class EndlessStarGarden {
         this.ui.toast("New world preserved in the Space Index");
       }
       this.ui.updateIndexCounts();
+    } else if (star) {
+      this.ui.showScan({
+        title: star.name,
+        body: star.scan,
+        tags: [star.typeLabel, `class ${star.spectralClass}`, `${star.luminosity.toFixed(2)} luminosity`]
+      });
     } else {
       this.ui.showScan({ title: anomaly.name, body: anomaly.scan, tags: ["rare anomaly", "unresolved", "nonlocal"] });
     }
@@ -307,7 +339,11 @@ class EndlessStarGarden {
       this.mode = "surface";
       this.ship.visible = false;
       this.renderPass.scene = this.surface.scene;
-      this.renderer.toneMappingExposure = 0.72;
+      this.renderer.toneMappingExposure = THREE.MathUtils.clamp(
+        0.55 + (planet.stellarIrradiance ?? 1) * 0.18,
+        0.58,
+        0.84
+      );
       this.bloom.strength = 0.38;
       this.ui.setMode("surface", planet);
       this.ui.setNearby(null);
@@ -342,7 +378,25 @@ class EndlessStarGarden {
       })
       .sort((a, b) => a.distance - b.distance)
       .slice(0, 3);
-    return { nearby };
+    const sourceStar = this.universe.stars.find((object) => object.userData.star.id === planet.star?.id);
+    let star = null;
+    if (sourceStar) {
+      const starPosition = new THREE.Vector3();
+      sourceStar.getWorldPosition(starPosition);
+      const direction = starPosition.sub(sourcePosition);
+      const distance = Math.max(1, direction.length());
+      const data = sourceStar.userData.star;
+      star = {
+        kind: "star",
+        distance,
+        direction: direction.normalize(),
+        size: THREE.MathUtils.clamp(data.radius / distance * 720, 42, 108),
+        colors: data.colors,
+        atmosphere: data.color,
+        star: data
+      };
+    }
+    return { nearby, star };
   }
 
   scanSurface() {

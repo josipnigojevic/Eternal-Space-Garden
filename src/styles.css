@@ -512,6 +512,10 @@ kbd {
   display: none;
 }
 
+.surface-only {
+  display: none !important;
+}
+
 .alien-subtitle {
   position: fixed;
   z-index: 10;
@@ -1244,6 +1248,10 @@ kbd {
 
   #mobile-controls.surface .mobile-vertical {
     display: none;
+  }
+
+  #mobile-controls.surface .surface-only {
+    display: grid !important;
   }
 
   .mobile-action {

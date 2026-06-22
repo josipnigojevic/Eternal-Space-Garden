@@ -6,9 +6,10 @@ import { disposeObject } from "./dispose.js";
 
 export const SURFACE_CHUNK_SIZE = 560;
 export const ACTIVE_SURFACE_CHUNKS = 9;
+export const SURFACE_TERRAIN_SEGMENTS = 64;
+export const SURFACE_TERRAIN_STEP = SURFACE_CHUNK_SIZE / SURFACE_TERRAIN_SEGMENTS;
 
 const HALF_CHUNK = SURFACE_CHUNK_SIZE / 2;
-const TERRAIN_SEGMENTS = 64;
 const GRASS_TARGETS = {
   jungle: [18000, 23000],
   lush: [16000, 21000],
@@ -16,10 +17,11 @@ const GRASS_TARGETS = {
   ocean: [4800, 7200],
   rocky: [900, 1500],
   crystal: [650, 1100],
-  ice: [260, 520],
+  ice: [0, 0],
   desert: [140, 300],
   barren: [60, 150]
 };
+const FROZEN_COVER_TARGET = [720, 1180];
 
 export class SurfaceChunkManager {
   constructor({ scene, planet, heightAt, wind, exclusionZones = [] }) {
@@ -31,9 +33,17 @@ export class SurfaceChunkManager {
     this.chunks = new Map();
     this.currentChunk = { x: Number.NaN, z: Number.NaN };
     this.water = surfaceWaterProfile(planet);
+    this.waterSurface = this.water.enabled
+      ? createWaterSurface(this.planet, SURFACE_CHUNK_SIZE * 3 + 12, this.water.level)
+      : null;
+    if (this.waterSurface) {
+      this.waterSurface.mesh.renderOrder = -1;
+      this.scene.add(this.waterSurface.mesh);
+    }
     this.stats = {
       activeChunks: 0,
       grassInstances: 0,
+      frozenCoverInstances: 0,
       floraFeatures: 0
     };
   }
@@ -44,6 +54,10 @@ export class SurfaceChunkManager {
     if (next.x !== this.currentChunk.x || next.z !== this.currentChunk.z) {
       this.currentChunk = next;
       listsChanged = this.refreshChunks();
+      if (this.waterSurface) {
+        this.waterSurface.mesh.position.x = next.x * SURFACE_CHUNK_SIZE;
+        this.waterSurface.mesh.position.z = next.z * SURFACE_CHUNK_SIZE;
+      }
     }
     for (const chunk of this.chunks.values()) {
       this.updateReveal(chunk, delta);
@@ -96,12 +110,6 @@ export class SurfaceChunkManager {
     const terrain = this.createTerrain(originX, originZ);
     root.add(terrain);
 
-    let water = null;
-    if (this.water.enabled) {
-      water = createWaterSurface(this.planet, SURFACE_CHUNK_SIZE, this.water.level);
-      root.add(water.mesh);
-    }
-
     const localExclusionZones = this.exclusionZones
       .filter((zone) => (
         Math.abs(zone.x - originX) < HALF_CHUNK + zone.radius &&
@@ -111,6 +119,8 @@ export class SurfaceChunkManager {
 
     const grass = this.createDenseGrass(chunkX, chunkZ, originX, originZ, localExclusionZones);
     if (grass) root.add(grass.mesh);
+    const frozenCover = this.createFrozenGroundCover(chunkX, chunkZ, originX, originZ, localExclusionZones);
+    if (frozenCover) root.add(frozenCover.mesh);
 
     const featureScale = this.planet.type === "jungle" || this.planet.type === "lush" ? 0.115 : 0.13;
     const field = createFloraField({
@@ -127,22 +137,26 @@ export class SurfaceChunkManager {
       placementFilter: (x, z, y) => this.isDryGround(y) && this.isTraversable(originX + x, originZ + z, y)
     });
     root.add(field.root);
+    const chunkDistance = Math.max(
+      Math.abs(chunkX - this.currentChunk.x),
+      Math.abs(chunkZ - this.currentChunk.z)
+    );
 
     const chunk = {
       key,
       coords: { x: chunkX, z: chunkZ },
       root,
       terrain,
-      water,
       grass,
+      frozenCover,
       scannables: field.scannables,
       obstacles: field.obstacles,
       animated: field.animated,
       windUniforms: field.windUniforms,
       floraStats: field.stats,
       revealAge: 0,
-      revealDelay: range(rng, 0.03, 0.18),
-      revealDuration: range(rng, 1.25, 1.9),
+      revealDelay: range(rng, 0.06, 0.2) + chunkDistance * 0.18,
+      revealDuration: range(rng, 1.9, 2.65) + chunkDistance * 0.42,
       revealMaterials: [],
       revealed: false
     };
@@ -155,12 +169,13 @@ export class SurfaceChunkManager {
     const geometry = new THREE.PlaneGeometry(
       SURFACE_CHUNK_SIZE,
       SURFACE_CHUNK_SIZE,
-      TERRAIN_SEGMENTS,
-      TERRAIN_SEGMENTS
+      SURFACE_TERRAIN_SEGMENTS,
+      SURFACE_TERRAIN_SEGMENTS
     );
     geometry.rotateX(-Math.PI / 2);
     const positions = geometry.attributes.position;
     const colors = [];
+    const normals = [];
     const low = new THREE.Color(this.planet.colors[1]).multiplyScalar(0.3);
     const mid = new THREE.Color(this.planet.colors[0]).multiplyScalar(0.62);
     const high = new THREE.Color(this.planet.colors[2]).multiplyScalar(0.76);
@@ -178,9 +193,11 @@ export class SurfaceChunkManager {
       const tint = Math.sin(worldX * 0.008 + worldZ * 0.006) * 0.018;
       color.offsetHSL(tint, 0, tint * 0.8);
       colors.push(color.r, color.g, color.b);
+      const normal = this.terrainNormalAt(worldX, worldZ);
+      normals.push(normal.x, normal.y, normal.z);
     }
     geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
-    geometry.computeVertexNormals();
+    geometry.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
     const material = new THREE.MeshStandardMaterial({
       vertexColors: true,
       roughness: this.planet.type === "crystal" ? 0.28 : 0.9,
@@ -216,15 +233,13 @@ export class SurfaceChunkManager {
       const worldZ = originZ + localZ;
       const y = this.heightAt(worldX, worldZ);
       if (!this.isDryGround(y) || !this.isTraversable(worldX, worldZ, y)) continue;
-      quaternion.setFromEuler(new THREE.Euler(
-        range(rng, -0.035, 0.035),
-        rng() * Math.PI * 2,
-        range(rng, -0.035, 0.035)
-      ));
+      const normal = this.terrainNormalAt(worldX, worldZ);
+      quaternion.setFromUnitVectors(UP, normal);
+      quaternion.multiply(TEMP_QUATERNION.setFromAxisAngle(UP, rng() * Math.PI * 2));
       const height = range(rng, 0.58, this.planet.type === "jungle" ? 1.38 : 1.12);
       const width = range(rng, 0.92, this.planet.type === "jungle" ? 1.62 : 1.42);
       scale.set(width, height, width);
-      position.set(localX, y + 0.02, localZ);
+      position.set(localX, y - 0.045, localZ);
       matrix.compose(position, quaternion, scale);
       mesh.setMatrixAt(placed, matrix);
       placed += 1;
@@ -232,6 +247,59 @@ export class SurfaceChunkManager {
     mesh.count = placed;
     mesh.instanceMatrix.needsUpdate = true;
     return { mesh, material, count: placed };
+  }
+
+  createFrozenGroundCover(chunkX, chunkZ, originX, originZ, exclusionZones) {
+    if (this.planet.type !== "ice") return null;
+    const rng = rngFrom(this.planet.seed, "frozen-ground-cover-v1", chunkX, chunkZ);
+    const target = intRange(rng, FROZEN_COVER_TARGET[0], FROZEN_COVER_TARGET[1]);
+    const geometry = new THREE.ConeGeometry(0.28, 1.05, 4);
+    geometry.translate(0, 0.52, 0);
+    const material = new THREE.MeshStandardMaterial({
+      color: 0xdff8ff,
+      emissive: 0x65b9d8,
+      emissiveIntensity: 0.1,
+      roughness: 0.72,
+      metalness: 0.08,
+      transparent: true,
+      opacity: 0.82
+    });
+    const mesh = new THREE.InstancedMesh(geometry, material, target);
+    mesh.name = "instanced frost shards";
+    const matrix = new THREE.Matrix4();
+    const quaternion = new THREE.Quaternion();
+    const scale = new THREE.Vector3();
+    const position = new THREE.Vector3();
+    let placed = 0;
+    for (let attempt = 0; attempt < target * 5 && placed < target; attempt += 1) {
+      const localX = range(rng, -HALF_CHUNK, HALF_CHUNK);
+      const localZ = range(rng, -HALF_CHUNK, HALF_CHUNK);
+      if (insideExclusionZone(localX, localZ, exclusionZones, 2)) continue;
+      const worldX = originX + localX;
+      const worldZ = originZ + localZ;
+      const y = this.heightAt(worldX, worldZ);
+      if (!this.isTraversable(worldX, worldZ, y)) continue;
+      const normal = this.terrainNormalAt(worldX, worldZ);
+      quaternion.setFromUnitVectors(UP, normal);
+      quaternion.multiply(TEMP_QUATERNION.setFromAxisAngle(UP, rng() * Math.PI * 2));
+      scale.set(range(rng, 0.28, 0.82), range(rng, 0.18, 0.78), range(rng, 0.28, 0.82));
+      position.set(localX, y - 0.035, localZ);
+      matrix.compose(position, quaternion, scale);
+      mesh.setMatrixAt(placed, matrix);
+      placed += 1;
+    }
+    mesh.count = placed;
+    mesh.instanceMatrix.needsUpdate = true;
+    return { mesh, material, count: placed };
+  }
+
+  terrainNormalAt(x, z) {
+    const sample = SURFACE_TERRAIN_STEP * 0.32;
+    return TEMP_NORMAL.set(
+      this.heightAt(x - sample, z) - this.heightAt(x + sample, z),
+      sample * 2,
+      this.heightAt(x, z - sample) - this.heightAt(x, z + sample)
+    ).normalize().clone();
   }
 
   isDryGround(height) {
@@ -309,12 +377,18 @@ export class SurfaceChunkManager {
     this.stats.activeChunks = this.chunks.size;
     this.stats.grassInstances = [...this.chunks.values()]
       .reduce((total, chunk) => total + (chunk.grass?.count || 0), 0);
+    this.stats.frozenCoverInstances = [...this.chunks.values()]
+      .reduce((total, chunk) => total + (chunk.frozenCover?.count || 0), 0);
     this.stats.floraFeatures = [...this.chunks.values()]
       .reduce((total, chunk) => total + chunk.floraStats.featureCount, 0);
   }
 
   dispose() {
     for (const [key, chunk] of this.chunks) this.removeChunk(key, chunk);
+    if (this.waterSurface) {
+      disposeObject(this.waterSurface.mesh);
+      this.waterSurface = null;
+    }
   }
 }
 
@@ -419,3 +493,7 @@ function grassPalette(planet) {
 function insideExclusionZone(x, z, zones, padding = 0) {
   return zones.some((zone) => Math.hypot(x - zone.x, z - zone.z) < zone.radius + padding);
 }
+
+const UP = new THREE.Vector3(0, 1, 0);
+const TEMP_NORMAL = new THREE.Vector3();
+const TEMP_QUATERNION = new THREE.Quaternion();

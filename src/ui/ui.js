@@ -84,7 +84,7 @@ export class UIManager {
     if (surface) {
       this.locationName.textContent = planet.name;
       this.locationSubtitle.textContent = `${planet.typeLabel} · surface field site`;
-      this.footer.innerHTML = "<span><kbd>WASD</kbd> HOVER</span><span><kbd>E</kbd> SCAN</span><span><kbd>R</kbd> RETURN</span>";
+      this.footer.innerHTML = "<span><kbd>WASD</kbd> HOVER</span><span><kbd>F</kbd> LIGHT</span><span><kbd>E</kbd> SCAN</span><span><kbd>R</kbd> RETURN</span>";
     } else {
       this.footer.innerHTML = "<span><kbd>WASD</kbd> MOVE</span><span><kbd>SHIFT</kbd> BOOST</span><span><kbd>H</kbd> HELP</span>";
     }
@@ -118,13 +118,14 @@ export class UIManager {
       const position = object.worldPosition;
       const dx = position.x - playerPosition.x;
       const dz = position.z - playerPosition.z;
-      const scale = 48 / 1600;
+      const scale = 48 / 9000;
       const blip = document.createElement("i");
       blip.className = "radar-blip";
       blip.style.left = `${61 + Math.max(-50, Math.min(50, dx * scale))}px`;
       blip.style.top = `${61 + Math.max(-50, Math.min(50, dz * scale))}px`;
-      blip.style.background = object.planet ? object.planet.atmosphere : "#ffffff";
-      blip.style.boxShadow = `0 0 7px ${object.planet ? object.planet.atmosphere : "#ffffff"}`;
+      const color = object.planet?.atmosphere || object.star?.color || "#ffffff";
+      blip.style.background = color;
+      blip.style.boxShadow = `0 0 7px ${color}`;
       this.radarBlips.append(blip);
     });
   }
@@ -152,7 +153,7 @@ export class UIManager {
   renderHelp(mode = "space") {
     document.querySelector("#help-title").textContent = mode === "surface" ? "Surface fieldwork" : "Piloting";
     const controls = mode === "surface"
-      ? [["WASD", "Hover across terrain"], ["Mouse drag / arrows", "Look around"], ["Shift", "Quick glide"], ["E", "Scan nearby life or flora"], ["R", "Return to ship"], ["J / Tab", "Space Index"], ["M", "Mute music"]]
+      ? [["WASD", "Hover across terrain"], ["Mouse drag / arrows", "Look around"], ["Shift", "Quick glide"], ["F", "Toggle drone flashlight"], ["E", "Scan nearby life or flora"], ["R", "Return to ship"], ["J / Tab", "Space Index"], ["M", "Mute music"]]
       : [["W / S", "Forward and reverse thrust"], ["A / D", "Turn ship"], ["Mouse drag", "Free look and steer"], ["Space / Ctrl", "Rise and descend"], ["Shift", "Starlight boost"], ["E", "Scan nearby object"], ["L", "Land when close"], ["J / Tab", "Space Index"], ["`", "Debug telemetry"], ["M", "Mute music"]];
     controls.push(["Touch", "Left joystick moves; drag the right side to look"]);
     document.querySelector("#help-content").innerHTML = controls.map(([key, value]) => `<div class="control-row"><b>${key}</b><span>${value}</span></div>`).join("");

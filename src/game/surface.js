@@ -11,6 +11,7 @@ import {
 } from "./surface-environment.js";
 import {
   ACTIVE_SURFACE_CHUNKS,
+  SURFACE_TERRAIN_STEP,
   SurfaceChunkManager,
   surfaceWaterProfile
 } from "./surface-chunks.js";
@@ -32,11 +33,13 @@ export class SurfaceWorld {
     this.camera = camera;
     this.input = input;
     this.celestialContext = celestialContext;
+    this.stellarIrradiance = THREE.MathUtils.clamp(planet.stellarIrradiance ?? 1, 0.18, 1.5);
     this.wind = createWindSystem(planet);
     updateWindSystem(this.wind, 0);
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(planet.colors[1]).multiplyScalar(0.1);
-    this.baseFogDensity = planet.type === "jungle" ? 0.00082 : planet.type === "ocean" ? 0.00072 : 0.00064;
+    this.scene.background = new THREE.Color(planet.colors[1]).multiplyScalar(0.045 + this.stellarIrradiance * 0.055);
+    const biomeFog = planet.type === "jungle" ? 0.00118 : planet.type === "ocean" ? 0.00108 : 0.00098;
+    this.baseFogDensity = biomeFog * THREE.MathUtils.lerp(1.18, 0.92, Math.min(1, this.stellarIrradiance));
     this.scene.fog = new THREE.FogExp2(
       this.scene.background.clone().lerp(new THREE.Color(planet.atmosphere), 0.19),
       this.baseFogDensity
@@ -82,15 +85,27 @@ export class SurfaceWorld {
   }
 
   buildLighting() {
-    this.scene.add(new THREE.HemisphereLight(this.planet.atmosphere, this.planet.colors[1], 1.28));
-    const sun = new THREE.DirectionalLight(0xfff1dc, 2.05);
-    sun.position.set(-280, 420, 160);
+    const readableLight = THREE.MathUtils.clamp(this.stellarIrradiance, 0.24, 1.35);
+    this.scene.add(new THREE.HemisphereLight(
+      this.planet.atmosphere,
+      this.planet.colors[1],
+      0.32 + readableLight * 0.78
+    ));
+    const starColor = this.planet.star?.color || 0xfff1dc;
+    const sun = new THREE.DirectionalLight(starColor, 0.38 + readableLight * 1.65);
+    if (this.celestialContext.star?.direction) {
+      const direction = this.celestialContext.star.direction.clone();
+      direction.y = Math.abs(direction.y) + 0.28;
+      sun.position.copy(direction.normalize().multiplyScalar(620));
+    } else {
+      sun.position.set(-280, 420, 160);
+    }
     sun.castShadow = false;
     this.scene.add(sun);
-    const horizon = new THREE.PointLight(this.planet.atmosphere, 2.4, 940);
+    const horizon = new THREE.PointLight(this.planet.atmosphere, 0.5 + readableLight * 1.25, 940);
     horizon.position.set(460, 105, -580);
     this.scene.add(horizon);
-    const fill = new THREE.DirectionalLight(this.planet.colors[2], 0.48);
+    const fill = new THREE.DirectionalLight(this.planet.colors[2], 0.14 + readableLight * 0.28);
     fill.position.set(220, 90, 320);
     this.scene.add(fill);
   }
@@ -101,6 +116,22 @@ export class SurfaceWorld {
   }
 
   heightAt(x, z) {
+    const step = SURFACE_TERRAIN_STEP;
+    const gridX = Math.floor(x / step);
+    const gridZ = Math.floor(z / step);
+    const x0 = gridX * step;
+    const z0 = gridZ * step;
+    const fx = (x - x0) / step;
+    const fz = (z - z0) / step;
+    const a = this.rawHeightAt(x0, z0);
+    const b = this.rawHeightAt(x0, z0 + step);
+    const c = this.rawHeightAt(x0 + step, z0 + step);
+    const d = this.rawHeightAt(x0 + step, z0);
+    if (fx + fz <= 1) return a + (d - a) * fx + (b - a) * fz;
+    return c + (b - c) * (1 - fx) + (d - c) * (1 - fz);
+  }
+
+  rawHeightAt(x, z) {
     const profile = TERRAIN_PROFILES[this.planet.type] || TERRAIN_PROFILES.rocky;
     const broad = fbm2D(x * profile.broadFreq, z * profile.broadFreq, this.noiseSeed) * profile.broad;
     const ridgeNoise = 1 - Math.abs(fbm2D(x * profile.ridgeFreq, z * profile.ridgeFreq, this.noiseSeed + 113));
@@ -257,15 +288,44 @@ export class SurfaceWorld {
     const light = new THREE.PointLight(0x81ffe0, 0.45, 16);
     light.position.z = 1.5;
     drone.add(light);
+    const flashlightTarget = new THREE.Object3D();
+    flashlightTarget.position.set(0, -3.5, 34);
+    drone.add(flashlightTarget);
+    const flashlight = new THREE.SpotLight(
+      0xc8fff4,
+      this.stellarIrradiance < 0.58 ? 62 : 0,
+      108,
+      0.46,
+      0.78,
+      1.05
+    );
+    flashlight.position.set(0, 0.12, 1.72);
+    flashlight.target = flashlightTarget;
+    flashlight.castShadow = false;
+    drone.add(flashlight);
     drone.userData.rotors = rotors;
     drone.userData.lens = lens;
+    drone.userData.flashlight = flashlight;
+    drone.userData.flashlightEnabled = this.stellarIrradiance < 0.58;
     return drone;
   }
 
   update(delta) {
     this.time += delta;
     updateWindSystem(this.wind, this.time);
-    this.scene.fog.density = this.baseFogDensity * (0.94 + this.wind.gust * 0.13);
+    this.scene.fog.density = this.baseFogDensity * (0.96 + this.wind.gust * 0.12);
+    if (this.input.consume("KeyF")) {
+      this.drone.userData.flashlightEnabled = !this.drone.userData.flashlightEnabled;
+    }
+    const flashlightTargetIntensity = this.drone.userData.flashlightEnabled
+      ? THREE.MathUtils.lerp(48, 82, 1 - Math.min(1, this.stellarIrradiance))
+      : 0;
+    this.drone.userData.flashlight.intensity = THREE.MathUtils.damp(
+      this.drone.userData.flashlight.intensity,
+      flashlightTargetIntensity,
+      8,
+      delta
+    );
     this.yaw += this.input.yawDelta;
     this.pitch = THREE.MathUtils.clamp(this.pitch + this.input.pitchDelta, -0.35, 0.4);
     const rotate = (this.input.down("ArrowLeft") ? 1 : 0) - (this.input.down("ArrowRight") ? 1 : 0);

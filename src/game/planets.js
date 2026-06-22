@@ -54,7 +54,6 @@ export const PLANET_TYPES = {
   }
 };
 
-const TYPE_KEYS = Object.keys(PLANET_TYPES);
 const ATMOSPHERES = [
   "nitrogen-oxygen", "argon mist", "carbon dioxide", "methane haze", "neon-xenon", "ammonia vapor",
   "water-rich clouds", "sulfur aerosols", "helium-hydrogen", "chlorine traces", "ionized oxygen", "silicate vapor",
@@ -80,12 +79,30 @@ const HAZARDS = [
   "volcanic lightning", "hallucinogenic aerosols", "moving terrain", "orbital debris", "unknown temporal effects", "none detected"
 ];
 
-export function generatePlanetData(worldSeed, chunkX, chunkY, chunkZ, index, guaranteed = false) {
+export function generatePlanetData(
+  worldSeed,
+  chunkX,
+  chunkY,
+  chunkZ,
+  index,
+  guaranteed = false,
+  stellarContext = null
+) {
   const seed = `${worldSeed}:${chunkX}:${chunkY}:${chunkZ}:planet:${index}`;
   const rng = rngFrom(seed);
-  const type = guaranteed ? "jungle" : pick(rng, TYPE_KEYS);
+  const star = stellarContext?.star || null;
+  const orbitDistance = stellarContext?.orbitDistance || 3900;
+  const normalizedOrbit = star ? orbitDistance / star.habitableOrbit : 1;
+  const stellarIrradiance = THREE.MathUtils.clamp(1 / (normalizedOrbit * normalizedOrbit), 0.16, 1.65);
+  const modeledTemperature = Math.round(THREE.MathUtils.clamp(
+    18 + (1 / Math.max(0.42, normalizedOrbit) - 1) * 130 + range(rng, -16, 16),
+    -185,
+    165
+  ));
+  const temperature = guaranteed ? Math.round(range(rng, 18, 29)) : modeledTemperature;
+  const type = guaranteed ? "jungle" : selectPlanetType(rng, temperature);
   const config = PLANET_TYPES[type];
-  const radius = type === "gas" ? range(rng, 150, 205) : range(rng, 80, 145);
+  const radius = type === "gas" ? range(rng, 1100, 1480) : range(rng, 620, 980);
   const speciesCount = type === "gas" ? intRange(rng, 0, 1) : intRange(rng, 1, 3);
   const species = generateSpecies(seed, speciesCount);
   const descriptor = pick(rng, config.words);
@@ -95,7 +112,13 @@ export function generatePlanetData(worldSeed, chunkX, chunkY, chunkZ, index, gua
   const hazard = pick(rng, HAZARDS);
   const dayLength = range(rng, 4, 180).toFixed(1);
   const age = range(rng, 0.3, 11.8).toFixed(2);
-  const waterCoverage = type === "ocean" ? intRange(rng, 72, 99) : type === "ice" ? intRange(rng, 30, 88) : intRange(rng, 0, 68);
+  const waterCoverage = type === "ocean"
+    ? intRange(rng, 72, 99)
+    : type === "ice"
+      ? intRange(rng, 30, 88)
+      : type === "jungle"
+        ? intRange(rng, 32, 72)
+        : intRange(rng, 0, 68);
   const rings = type === "gas" || chance(rng, 0.26);
   const moonCount = type === "gas" ? intRange(rng, 1, 3) : intRange(rng, 0, 2);
   const moonRng = rngFrom(seed, "moons");
@@ -137,8 +160,19 @@ export function generatePlanetData(worldSeed, chunkX, chunkY, chunkZ, index, gua
     moonSpecs,
     systemRadius,
     species,
-    scan: `${config.label} with ${descriptor} beneath ${atmosphereComposition} skies. ${capitalize(weather)} dominates the climate. Atmospheric models suggest ${speciesCount ? `${speciesCount} stable biosignature${speciesCount > 1 ? "s" : ""}` : "no confirmed surface biosphere"}.`,
-    temperature: Math.round(range(rng, type === "ice" ? -170 : type === "toxic" ? 65 : -20, type === "desert" ? 90 : 48)),
+    scan: `${config.label} with ${descriptor} beneath ${atmosphereComposition} skies. ${capitalize(weather)} dominates the climate. ${star ? `Its ${orbitDistance.toFixed(0)}-unit orbit around ${star.name} produces an estimated mean temperature of ${temperature}°C. ` : ""}Atmospheric models suggest ${speciesCount ? `${speciesCount} stable biosignature${speciesCount > 1 ? "s" : ""}` : "no confirmed surface biosphere"}.`,
+    temperature,
+    orbitDistance,
+    stellarIrradiance,
+    star: star ? {
+      id: star.id,
+      name: star.name,
+      type: star.type,
+      typeLabel: star.typeLabel,
+      spectralClass: star.spectralClass,
+      color: star.color,
+      luminosity: star.luminosity
+    } : null,
     gravity: range(rng, 0.35, 2.3).toFixed(2),
     atmosphereComposition,
     weather,
@@ -316,3 +350,14 @@ export function updatePlanetMesh(group, time, delta) {
 }
 
 const capitalize = (value) => value.charAt(0).toUpperCase() + value.slice(1);
+
+function selectPlanetType(rng, temperature) {
+  if (rng() < 0.17) return "gas";
+  if (temperature >= 95) return pick(rng, ["desert", "desert", "toxic", "rocky"]);
+  if (temperature >= 48) return pick(rng, ["desert", "toxic", "rocky", "crystal"]);
+  if (temperature >= -8) {
+    return pick(rng, ["jungle", "jungle", "ocean", "ocean", "rocky", "crystal", "desert", "toxic"]);
+  }
+  if (temperature >= -52) return pick(rng, ["ice", "ice", "rocky", "crystal", "ocean"]);
+  return pick(rng, ["ice", "ice", "ice", "rocky", "crystal"]);
+}

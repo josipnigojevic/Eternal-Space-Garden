@@ -75,10 +75,10 @@ export class FlightController {
     const forwardInput = THREE.MathUtils.clamp(keyboardForward + this.input.moveY, -1, 1);
     const verticalInput = (this.input.down("Space") ? 1 : 0) - (this.input.down("ControlLeft", "ControlRight") ? 1 : 0);
     this.boosting = this.input.down("ShiftLeft", "ShiftRight") && forwardInput > 0;
-    const maxSpeed = this.boosting ? 520 : 185;
+    const maxSpeed = this.boosting ? 2800 : 900;
     const targetSpeed = forwardInput * maxSpeed;
     this.speed = THREE.MathUtils.damp(this.speed, targetSpeed, forwardInput ? 2.2 : 1.35, delta);
-    const targetVerticalSpeed = verticalInput * (this.boosting ? 360 : 180);
+    const targetVerticalSpeed = verticalInput * (this.boosting ? 1200 : 620);
     this.verticalSpeed = THREE.MathUtils.damp(this.verticalSpeed, targetVerticalSpeed, 4.2, delta);
 
     const forward = new THREE.Vector3(Math.sin(this.yaw), Math.sin(this.pitch), Math.cos(this.yaw)).normalize();
@@ -89,10 +89,10 @@ export class FlightController {
     if (this.lastCollision) this.speed *= -0.16;
     this.ship.rotation.set(-this.pitch * 0.55, this.yaw, turn * 0.25, "YXZ");
 
-    const cameraOffset = forward.clone().multiplyScalar(-46).add(new THREE.Vector3(0, 16, 0));
+    const cameraOffset = forward.clone().multiplyScalar(-72).add(new THREE.Vector3(0, 24, 0));
     const desiredCamera = this.ship.position.clone().add(cameraOffset);
     this.camera.position.lerp(desiredCamera, 1 - Math.exp(-delta * 4.2));
-    this.cameraTarget.copy(this.ship.position).addScaledVector(forward, 58);
+    this.cameraTarget.copy(this.ship.position).addScaledVector(forward, 110);
     this.camera.lookAt(this.cameraTarget);
     this.camera.fov = THREE.MathUtils.damp(this.camera.fov, this.boosting ? 69 : 58, 4, delta);
     this.camera.updateProjectionMatrix();

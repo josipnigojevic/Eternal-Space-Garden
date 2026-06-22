@@ -42,9 +42,10 @@ export function updateWindSystem(wind, time) {
 export function createSurfaceSky(planet, rng, celestialContext = {}) {
   const root = new THREE.Group();
   root.name = `${planet.name} celestial sky`;
-  const zenith = new THREE.Color(planet.colors[1]).multiplyScalar(0.08);
-  const horizon = new THREE.Color(planet.atmosphere).multiplyScalar(0.34);
-  const lower = new THREE.Color(planet.colors[0]).multiplyScalar(0.15);
+  const irradiance = THREE.MathUtils.clamp(planet.stellarIrradiance ?? 1, 0.18, 1.45);
+  const zenith = new THREE.Color(planet.colors[1]).multiplyScalar(0.025 + irradiance * 0.055);
+  const horizon = new THREE.Color(planet.atmosphere).multiplyScalar(0.12 + irradiance * 0.22);
+  const lower = new THREE.Color(planet.colors[0]).multiplyScalar(0.06 + irradiance * 0.09);
   const dome = new THREE.Mesh(
     new THREE.SphereGeometry(1380, 36, 20),
     new THREE.ShaderMaterial({
@@ -117,6 +118,7 @@ export function createSurfaceSky(planet, rng, celestialContext = {}) {
   ));
 
   const bodies = [];
+  if (celestialContext.star) bodies.push(celestialContext.star);
   const moonSpecs = planet.moonSpecs || [];
   moonSpecs.forEach((moon, index) => {
     const angle = moon.phase + index * 1.37;
@@ -144,13 +146,38 @@ export function createSurfaceSky(planet, rng, celestialContext = {}) {
     direction.y = Math.max(0.16, Math.abs(direction.y));
     direction.normalize();
     const distance = 760 + index * 45;
-    const group = createCelestialBody(body, rng);
+    const group = body.kind === "star" ? createCelestialStar(body) : createCelestialBody(body, rng);
     group.position.copy(direction.multiplyScalar(distance));
     group.lookAt(0, 0, 0);
     root.add(group);
   });
 
   return root;
+}
+
+function createCelestialStar(body) {
+  const group = new THREE.Group();
+  const radius = body.size;
+  const colorA = new THREE.Color(body.colors?.[0] || "#ffe0a0");
+  const colorB = new THREE.Color(body.colors?.[1] || "#fff7d8");
+  group.add(new THREE.Mesh(
+    new THREE.SphereGeometry(radius, 24, 16),
+    new THREE.MeshBasicMaterial({ color: colorA, fog: false })
+  ));
+  group.add(new THREE.Mesh(
+    new THREE.SphereGeometry(radius * 1.22, 20, 14),
+    new THREE.MeshBasicMaterial({
+      color: colorB,
+      transparent: true,
+      opacity: 0.2,
+      blending: THREE.AdditiveBlending,
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false
+    })
+  ));
+  group.add(new THREE.PointLight(colorA, 2.8, 420));
+  return group;
 }
 
 function createCelestialBody(body, rng) {
@@ -264,13 +291,23 @@ export function createWeatherSystem(planet, wind) {
   if (planet.type === "ice") {
     systems.push(createDriftingParticles(rng, {
       kind: "snow",
-      count: intRange(rng, 520, 760),
+      count: intRange(rng, 1050, 1450),
       color: new THREE.Color("#e9fbff"),
-      size: 2.2,
-      fallSpeed: range(rng, 8, 15),
-      extent: 150,
-      height: 115,
-      opacity: range(rng, 0.46, 0.7)
+      size: 2.7,
+      fallSpeed: range(rng, 10, 18),
+      extent: 180,
+      height: 130,
+      opacity: range(rng, 0.62, 0.82)
+    }, wind));
+    systems.push(createDriftingParticles(rng, {
+      kind: "snow",
+      count: intRange(rng, 520, 780),
+      color: new THREE.Color("#bcecff"),
+      size: 1.25,
+      fallSpeed: range(rng, 18, 29),
+      extent: 145,
+      height: 105,
+      opacity: range(rng, 0.34, 0.52)
     }, wind));
   }
   if (planet.type === "crystal") {

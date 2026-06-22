@@ -1,14 +1,15 @@
 import * as THREE from "three";
 import { chance, intRange, pick, range, rngFrom } from "../core/random.js";
 import { createPlanetMesh, generatePlanetData, updatePlanetMesh } from "./planets.js";
+import { createStarMesh, generateStarData, updateStarMesh } from "./stars.js";
 import { disposeObject } from "./dispose.js";
 
-export const CHUNK_SIZE = 3600;
+export const CHUNK_SIZE = 24000;
 export const ACTIVE_CHUNK_COUNT = 27;
 
 const HALF_CHUNK = CHUNK_SIZE / 2;
-const PLACEMENT_ATTEMPTS = 28;
-const MAJOR_OBJECT_GAP = 90;
+const PLACEMENT_ATTEMPTS = 36;
+const MAJOR_OBJECT_GAP = 220;
 
 export class Universe {
   constructor(scene, seed) {
@@ -16,6 +17,7 @@ export class Universe {
     this.seed = seed;
     this.chunks = new Map();
     this.planets = [];
+    this.stars = [];
     this.scannables = [];
     this.colliders = [];
     this.currentChunk = { x: Number.NaN, y: Number.NaN, z: Number.NaN };
@@ -65,7 +67,15 @@ export class Universe {
       chunk.nebulaMaterials.forEach((material) => {
         material.uniforms.time.value = time;
       });
-      chunk.planets.forEach((planet) => updatePlanetMesh(planet, time, delta));
+      chunk.stars.forEach((star) => updateStarMesh(star, time, delta));
+      chunk.planets.forEach((planet) => {
+        const orbit = planet.userData.orbit;
+        if (orbit) {
+          orbit.angle += orbit.speed * delta;
+          setOrbitalPosition(planet.position, orbit);
+        }
+        updatePlanetMesh(planet, time, delta);
+      });
       chunk.animated.forEach((object, index) => {
         object.rotation.y += delta * (0.035 + index * 0.007);
         object.position.y = object.userData.baseY + Math.sin(time * 0.5 + object.userData.phase) * object.userData.floatAmount;
@@ -108,6 +118,7 @@ export class Universe {
       key,
       coords: { x: chunkX, y: chunkY, z: chunkZ },
       group,
+      stars: [],
       planets: [],
       animated: [],
       scannables: [],
@@ -128,30 +139,8 @@ export class Universe {
     const isHome = chunkX === 0 && chunkY === 0 && chunkZ === 0;
     const planetRoll = rng();
     const planetCount = isHome ? 2 : planetRoll < 0.5 ? 0 : planetRoll < 0.9 ? 1 : 2;
-    for (let index = 0; index < planetCount; index += 1) {
-      const data = generatePlanetData(this.seed, chunkX, chunkY, chunkZ, index, isHome && index === 0);
-      const placementRadius = data.systemRadius + 65;
-      const fixed = isHome && index === 0 ? new THREE.Vector3(0, 0, -820) : null;
-      const position = this.findSafePlacement(chunk, rng, placementRadius, fixed);
-      if (!position) continue;
-
-      data.localX = position.x;
-      data.localY = position.y;
-      data.localZ = position.z;
-      const planet = createPlanetMesh(data);
-      planet.position.copy(position);
-      group.add(planet);
-      chunk.planets.push(planet);
-      chunk.scannables.push(planet);
-      chunk.colliders.push({ object: planet, radius: data.radius + 4, label: data.name, kind: "planet" });
-      for (const moon of planet.userData.moonMeshes) {
-        chunk.colliders.push({
-          object: moon.mesh,
-          radius: moon.radius + 2,
-          label: `${data.name} moon`,
-          kind: "moon"
-        });
-      }
+    if (planetCount > 0) {
+      this.createStellarSystem(group, chunk, rng, chunkX, chunkY, chunkZ, planetCount, isHome);
     }
 
     this.createGardenStructures(group, chunk, rng);
@@ -161,6 +150,99 @@ export class Universe {
     this.prepareChunkReveal(chunk);
     this.scene.add(group);
     this.chunks.set(key, chunk);
+  }
+
+  createStellarSystem(group, chunk, rng, chunkX, chunkY, chunkZ, planetCount, isHome) {
+    const starData = generateStarData(this.seed, chunkX, chunkY, chunkZ, isHome);
+    const starPosition = isHome
+      ? new THREE.Vector3(4300, 0, -1500)
+      : new THREE.Vector3(range(rng, -420, 420), range(rng, -360, 360), range(rng, -420, 420));
+    if (!this.positionFitsChunk(starPosition, starData.radius * 1.48)) return;
+    chunk.reserved.push({ position: starPosition.clone(), radius: starData.radius * 1.32 });
+    const star = createStarMesh(starData);
+    star.position.copy(starPosition);
+    group.add(star);
+    chunk.stars.push(star);
+    chunk.scannables.push(star);
+    chunk.colliders.push({
+      object: star,
+      radius: starData.radius * 1.06,
+      label: starData.name,
+      kind: "star"
+    });
+
+    let previousExtent = starData.radius * 1.4;
+    for (let index = 0; index < planetCount; index += 1) {
+      const guaranteed = isHome && index === 0;
+      const nominalOrbit = guaranteed
+        ? 4300
+        : Math.max(
+          previousExtent + 1250,
+          starData.radius + 3300 + index * 4300 + range(rng, -260, 260)
+        );
+      const data = generatePlanetData(
+        this.seed,
+        chunkX,
+        chunkY,
+        chunkZ,
+        index,
+        guaranteed,
+        { star: starData, orbitDistance: nominalOrbit }
+      );
+      const placementRadius = data.systemRadius + 90;
+      const orbitDistance = Math.max(nominalOrbit, previousExtent + placementRadius + 420);
+      const starOffset = Math.max(Math.abs(starPosition.x), Math.abs(starPosition.y), Math.abs(starPosition.z));
+      if (starOffset + orbitDistance + placementRadius > HALF_CHUNK - MAJOR_OBJECT_GAP) continue;
+      let angle = guaranteed ? Math.PI : rng() * Math.PI * 2;
+      const inclination = guaranteed ? 0 : range(rng, -0.34, 0.34);
+      let position = null;
+      for (let attempt = 0; attempt < PLACEMENT_ATTEMPTS; attempt += 1) {
+        const candidateOrbit = {
+          center: starPosition,
+          radius: orbitDistance,
+          angle,
+          inclination
+        };
+        const candidate = setOrbitalPosition(new THREE.Vector3(), candidateOrbit);
+        if (
+          this.positionFitsChunk(candidate, placementRadius) &&
+          this.isPositionSafe(chunk.reserved, candidate, placementRadius)
+        ) {
+          position = candidate;
+          break;
+        }
+        angle += Math.PI * (3 - Math.sqrt(5));
+      }
+      if (!position) continue;
+
+      data.orbitDistance = orbitDistance;
+      data.localX = position.x;
+      data.localY = position.y;
+      data.localZ = position.z;
+      chunk.reserved.push({ position: position.clone(), radius: placementRadius });
+      const planet = createPlanetMesh(data);
+      planet.position.copy(position);
+      planet.userData.orbit = {
+        center: starPosition.clone(),
+        radius: orbitDistance,
+        angle,
+        inclination,
+        speed: range(rng, 0.00016, 0.00046) / Math.sqrt(Math.max(1, orbitDistance / 4000))
+      };
+      group.add(planet);
+      chunk.planets.push(planet);
+      chunk.scannables.push(planet);
+      chunk.colliders.push({ object: planet, radius: data.radius + 8, label: data.name, kind: "planet" });
+      for (const moon of planet.userData.moonMeshes) {
+        chunk.colliders.push({
+          object: moon.mesh,
+          radius: moon.radius + 4,
+          label: `${data.name} moon`,
+          kind: "moon"
+        });
+      }
+      previousExtent = orbitDistance + placementRadius;
+    }
   }
 
   findSafePlacement(chunk, rng, radius, fixed = null) {
@@ -236,24 +318,24 @@ export class Universe {
     const sizes = new Float32Array(count);
     const phases = new Float32Array(count);
     const center = new THREE.Vector3(
-      range(rng, -1100, 1100),
-      range(rng, -1100, 1100),
-      range(rng, -1100, 1100)
+      range(rng, -7200, 7200),
+      range(rng, -7200, 7200),
+      range(rng, -7200, 7200)
     );
     const base = new THREE.Color().setHSL(rng(), 0.7, 0.55);
     for (let i = 0; i < count; i += 1) {
       const radius = Math.pow(rng(), 0.62);
       const angle = rng() * Math.PI * 2;
-      positions[i * 3] = center.x + Math.cos(angle) * radius * range(rng, 380, 760);
-      positions[i * 3 + 1] = center.y + range(rng, -1, 1) * radius * range(rng, 180, 380);
-      positions[i * 3 + 2] = center.z + Math.sin(angle) * radius * range(rng, 380, 760);
+      positions[i * 3] = center.x + Math.cos(angle) * radius * range(rng, 1800, 3900);
+      positions[i * 3 + 1] = center.y + range(rng, -1, 1) * radius * range(rng, 900, 2100);
+      positions[i * 3 + 2] = center.z + Math.sin(angle) * radius * range(rng, 1800, 3900);
       const color = base.clone().offsetHSL(
         range(rng, -0.1, 0.1),
         range(rng, -0.08, 0.08),
         range(rng, -0.18, 0.16)
       );
       colors.set([color.r, color.g, color.b], i * 3);
-      sizes[i] = range(rng, 210, 470) * (1.2 - radius * 0.3);
+      sizes[i] = range(rng, 620, 1380) * (1.2 - radius * 0.3);
       phases[i] = rng() * Math.PI * 2;
     }
     const geometry = new THREE.BufferGeometry();
@@ -519,6 +601,7 @@ export class Universe {
   }
 
   removeChunk(key, chunk) {
+    chunk.stars.length = 0;
     chunk.planets.length = 0;
     chunk.scannables.length = 0;
     chunk.colliders.length = 0;
@@ -532,9 +615,11 @@ export class Universe {
 
   rebuildObjectLists() {
     this.planets = [];
+    this.stars = [];
     this.scannables = [];
     this.colliders = [];
     for (const chunk of this.chunks.values()) {
+      this.stars.push(...chunk.stars);
       this.planets.push(...chunk.planets);
       this.scannables.push(...chunk.scannables);
       this.colliders.push(...chunk.colliders);
@@ -570,7 +655,7 @@ export class Universe {
     const world = new THREE.Vector3();
     source.forEach((object) => {
       object.getWorldPosition(world);
-      const radius = object.userData.planet?.radius || 0;
+      const radius = object.userData.planet?.radius || object.userData.star?.radius || 0;
       const distance = Math.max(0, world.distanceTo(position) - radius);
       if (distance < best) {
         best = distance;
@@ -584,4 +669,15 @@ export class Universe {
     for (const [key, chunk] of this.chunks) this.removeChunk(key, chunk);
     Object.values(this.shared).forEach((material) => material.dispose());
   }
+}
+
+function setOrbitalPosition(target, orbit) {
+  const cos = Math.cos(orbit.angle);
+  const sin = Math.sin(orbit.angle);
+  target.set(
+    orbit.center.x + cos * orbit.radius,
+    orbit.center.y + sin * Math.sin(orbit.inclination) * orbit.radius,
+    orbit.center.z + sin * Math.cos(orbit.inclination) * orbit.radius
+  );
+  return target;
 }
