@@ -62,6 +62,9 @@ export class Universe {
 
     for (const chunk of this.chunks.values()) {
       this.updateChunkReveal(chunk, delta);
+      chunk.nebulaMaterials.forEach((material) => {
+        material.uniforms.time.value = time;
+      });
       chunk.planets.forEach((planet) => updatePlanetMesh(planet, time, delta));
       chunk.animated.forEach((object, index) => {
         object.rotation.y += delta * (0.035 + index * 0.007);
@@ -115,11 +118,12 @@ export class Universe {
       revealDuration: range(rng, 1.75, 2.5),
       revealMaterials: [],
       revealLights: [],
+      nebulaMaterials: [],
       revealed: false
     };
 
     this.createStarField(group, rng);
-    this.createNebula(group, rng);
+    this.createNebula(group, rng, chunk);
 
     const isHome = chunkX === 0 && chunkY === 0 && chunkZ === 0;
     const planetRoll = rng();
@@ -224,11 +228,13 @@ export class Universe {
     group.add(new THREE.Points(geometry, material));
   }
 
-  createNebula(group, rng) {
+  createNebula(group, rng, chunk) {
     if (!chance(rng, 0.48)) return;
-    const count = 42;
+    const count = 156;
     const positions = new Float32Array(count * 3);
     const colors = new Float32Array(count * 3);
+    const sizes = new Float32Array(count);
+    const phases = new Float32Array(count);
     const center = new THREE.Vector3(
       range(rng, -1100, 1100),
       range(rng, -1100, 1100),
@@ -236,24 +242,70 @@ export class Universe {
     );
     const base = new THREE.Color().setHSL(rng(), 0.7, 0.55);
     for (let i = 0; i < count; i += 1) {
-      positions[i * 3] = center.x + range(rng, -560, 560);
-      positions[i * 3 + 1] = center.y + range(rng, -420, 420);
-      positions[i * 3 + 2] = center.z + range(rng, -560, 560);
-      const color = base.clone().offsetHSL(range(rng, -0.08, 0.08), 0, range(rng, -0.14, 0.14));
+      const radius = Math.pow(rng(), 0.62);
+      const angle = rng() * Math.PI * 2;
+      positions[i * 3] = center.x + Math.cos(angle) * radius * range(rng, 380, 760);
+      positions[i * 3 + 1] = center.y + range(rng, -1, 1) * radius * range(rng, 180, 380);
+      positions[i * 3 + 2] = center.z + Math.sin(angle) * radius * range(rng, 380, 760);
+      const color = base.clone().offsetHSL(
+        range(rng, -0.1, 0.1),
+        range(rng, -0.08, 0.08),
+        range(rng, -0.18, 0.16)
+      );
       colors.set([color.r, color.g, color.b], i * 3);
+      sizes[i] = range(rng, 210, 470) * (1.2 - radius * 0.3);
+      phases[i] = rng() * Math.PI * 2;
     }
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
     geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
-    const material = new THREE.PointsMaterial({
-      size: 120,
-      vertexColors: true,
+    geometry.setAttribute("cloudSize", new THREE.BufferAttribute(sizes, 1));
+    geometry.setAttribute("phase", new THREE.BufferAttribute(phases, 1));
+    const material = new THREE.ShaderMaterial({
+      uniforms: {
+        time: { value: 0 },
+        reveal: { value: 1 },
+        opacity: { value: 0.048 }
+      },
+      vertexShader: `
+        attribute vec3 color;
+        attribute float cloudSize;
+        attribute float phase;
+        uniform float time;
+        varying vec3 vColor;
+        varying float vPulse;
+        void main() {
+          vec3 p = position;
+          p.y += sin(time * .035 + phase) * 12.0;
+          vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
+          float pulse = .92 + sin(time * .08 + phase) * .08;
+          gl_PointSize = cloudSize * pulse * clamp(480.0 / max(1.0, -mvPosition.z), .28, 2.2);
+          gl_Position = projectionMatrix * mvPosition;
+          vColor = color;
+          vPulse = pulse;
+        }
+      `,
+      fragmentShader: `
+        uniform float reveal;
+        uniform float opacity;
+        varying vec3 vColor;
+        varying float vPulse;
+        void main() {
+          vec2 p = gl_PointCoord - .5;
+          float distanceToCenter = length(p);
+          float softCloud = 1.0 - smoothstep(.12, .5, distanceToCenter);
+          float wisps = .78 + sin((p.x + p.y) * 18.0) * .1 + sin(p.x * 31.0 - p.y * 17.0) * .07;
+          float alpha = softCloud * softCloud * wisps * opacity * reveal * vPulse;
+          if (alpha < .002) discard;
+          gl_FragColor = vec4(vColor, alpha);
+        }
+      `,
       transparent: true,
-      opacity: 0.028,
       depthWrite: false,
       blending: THREE.AdditiveBlending
     });
     group.add(new THREE.Points(geometry, material));
+    chunk.nebulaMaterials.push(material);
   }
 
   createAsteroids(group, chunk, rng) {
@@ -473,6 +525,7 @@ export class Universe {
     chunk.reserved.length = 0;
     chunk.revealMaterials.length = 0;
     chunk.revealLights.length = 0;
+    chunk.nebulaMaterials.length = 0;
     disposeObject(chunk.group);
     this.chunks.delete(key);
   }

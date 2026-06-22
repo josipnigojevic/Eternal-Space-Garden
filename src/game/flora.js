@@ -4,6 +4,7 @@ import { intRange, pick, range, rngFrom } from "../core/random.js";
 export const FLORA_ARCHETYPES = [
   "glow reeds",
   "orb tree",
+  "canopy tree",
   "crystal cactus",
   "helix spiral",
   "fan coral",
@@ -21,64 +22,64 @@ export const FLORA_ARCHETYPES = [
 
 const BIOME_PROFILES = {
   jungle: {
-    features: [52, 68],
-    groundCover: [240, 330],
-    clusters: [9, 13],
-    glowDots: [55, 90],
-    showcase: 16,
-    weights: ["orb tree", "umbrella mushrooms", "halo flower", "antler plant", "ribbon grass", "pod blossoms", "bulb clusters", "star fronds", "floating leaves", "helix spiral"]
+    features: [105, 138],
+    groundCover: [3900, 5200],
+    clusters: [13, 18],
+    glowDots: [90, 145],
+    showcase: 22,
+    weights: ["canopy tree", "canopy tree", "canopy tree", "orb tree", "canopy tree", "umbrella mushrooms", "halo flower", "antler plant", "ribbon grass", "pod blossoms", "bulb clusters", "star fronds", "floating leaves", "helix spiral"]
   },
   ocean: {
-    features: [42, 58],
-    groundCover: [190, 270],
+    features: [52, 72],
+    groundCover: [520, 820],
     clusters: [8, 12],
     glowDots: [60, 100],
     showcase: 14,
     weights: ["fan coral", "jelly fronds", "ribbon grass", "glow reeds", "umbrella mushrooms", "floating leaves", "star fronds", "bulb clusters"]
   },
   crystal: {
-    features: [36, 50],
-    groundCover: [110, 175],
+    features: [44, 62],
+    groundCover: [360, 620],
     clusters: [7, 10],
     glowDots: [65, 105],
     showcase: 11,
     weights: ["crystal cactus", "needle spires", "halo flower", "helix spiral", "bulb clusters", "star fronds", "glow reeds"]
   },
   toxic: {
-    features: [46, 62],
-    groundCover: [210, 290],
+    features: [62, 84],
+    groundCover: [2500, 3600],
     clusters: [8, 12],
     glowDots: [80, 125],
     showcase: 15,
     weights: ["glow reeds", "jelly fronds", "orb tree", "halo flower", "bulb clusters", "pod blossoms", "floating leaves", "ribbon grass", "helix spiral"]
   },
   lush: {
-    features: [58, 76],
-    groundCover: [270, 360],
+    features: [92, 124],
+    groundCover: [3600, 4800],
     clusters: [10, 14],
     glowDots: [75, 115],
     showcase: 18,
     weights: FLORA_ARCHETYPES
   },
   desert: {
-    features: [14, 24],
-    groundCover: [28, 55],
+    features: [20, 34],
+    groundCover: [70, 130],
     clusters: [3, 5],
     glowDots: [8, 20],
     showcase: 3,
     weights: ["crystal cactus", "needle spires", "antler plant", "pod blossoms", "bulb clusters", "helix spiral"]
   },
   rocky: {
-    features: [18, 28],
-    groundCover: [38, 68],
+    features: [24, 40],
+    groundCover: [90, 170],
     clusters: [4, 6],
     glowDots: [10, 24],
     showcase: 4,
     weights: ["needle spires", "crystal cactus", "antler plant", "bulb clusters", "star fronds", "glow reeds"]
   },
   ice: {
-    features: [16, 26],
-    groundCover: [32, 62],
+    features: [22, 36],
+    groundCover: [80, 155],
     clusters: [3, 6],
     glowDots: [20, 42],
     showcase: 4,
@@ -142,16 +143,17 @@ const SCAN_DETAILS = [
 ];
 const RARITIES = ["common", "common", "uncommon", "uncommon", "rare", "mythic"];
 
-export function createFloraField({ planet, heightAt, surfaceSize = 1400, exclusionZones = [] }) {
+export function createFloraField({ planet, heightAt, surfaceSize = 2200, exclusionZones = [], wind }) {
   const rng = rngFrom(planet.seed, "flora-field-v2");
   const profile = BIOME_PROFILES[planet.type] || BIOME_PROFILES.rocky;
   const root = new THREE.Group();
   root.name = `${planet.name} flora field`;
-  const resources = createResources(planet);
+  const resources = createResources(planet, wind);
   const scannables = [];
   const obstacles = [];
   const animated = [];
   const batches = new Map();
+  const archetypeCounts = {};
   const clusterCenters = createClusterCenters(rng, profile, surfaceSize, heightAt, exclusionZones);
   const featureCount = intRange(rng, profile.features[0], profile.features[1]);
   let placedFeatureCount = 0;
@@ -161,6 +163,7 @@ export function createFloraField({ planet, heightAt, surfaceSize = 1400, exclusi
     if (!placement) continue;
     const archetype = index < profile.showcase ? profile.weights[index % profile.weights.length] : pick(rng, profile.weights);
     const specimenRng = rngFrom(planet.seed, "flora-specimen", index, archetype);
+    archetypeCounts[archetype] = (archetypeCounts[archetype] || 0) + 1;
     const specimen = createFloraSpecimen(archetype, specimenRng, resources);
     specimen.group.position.set(placement.x, placement.y, placement.z);
     specimen.group.rotation.y = specimenRng() * Math.PI * 2;
@@ -190,7 +193,7 @@ export function createFloraField({ planet, heightAt, surfaceSize = 1400, exclusi
   }
 
   const batchCount = flushBatches(root, batches);
-  addGroundCover(root, rng, profile, resources, clusterCenters, heightAt, surfaceSize, exclusionZones);
+  const groundCoverCount = addGroundCover(root, rng, profile, resources, clusterCenters, heightAt, surfaceSize, exclusionZones);
   addBioluminescentDots(root, rng, profile, resources, clusterCenters, heightAt, surfaceSize, exclusionZones);
 
   return {
@@ -198,35 +201,44 @@ export function createFloraField({ planet, heightAt, surfaceSize = 1400, exclusi
     scannables,
     obstacles,
     animated,
+    windUniforms: resources.windUniforms,
     stats: {
       profile: planet.type,
       featureCount: placedFeatureCount,
-      groundCover: profile.groundCover,
+      groundCover: groundCoverCount,
       archetypes: profile.weights,
+      archetypeCounts,
       batches: batchCount
     }
   };
 }
 
-export function updateFloraField(animated, time) {
+export function updateFloraField(animated, time, wind, windUniforms) {
+  if (windUniforms && wind) {
+    windUniforms.time.value = time;
+    windUniforms.direction.value.copy(wind.direction);
+    windUniforms.strength.value = wind.strength;
+    windUniforms.gust.value = wind.gust;
+  }
   for (const plant of animated) {
     const { animationKind, phase = 0, baseRotation = 0 } = plant.userData;
+    const sway = wind?.strength || 0.35;
     if (animationKind === "float") {
-      plant.rotation.y = baseRotation + Math.sin(time * 0.18 + phase) * 0.12;
+      plant.rotation.y = baseRotation + Math.sin(time * (0.16 + sway * 0.08) + phase) * (0.07 + sway * 0.08);
       for (const child of plant.children) {
         if (child.userData.floatBaseY !== undefined) {
-          child.position.y = child.userData.floatBaseY + Math.sin(time * child.userData.floatSpeed + child.userData.floatPhase) * child.userData.floatAmount;
+          child.position.y = child.userData.floatBaseY + Math.sin(time * child.userData.floatSpeed + child.userData.floatPhase) * child.userData.floatAmount * (0.8 + sway * 0.35);
         }
       }
     } else if (animationKind === "spiral") {
-      plant.rotation.y = baseRotation + Math.sin(time * 0.22 + phase) * 0.16;
+      plant.rotation.y = baseRotation + Math.sin(time * (0.18 + sway * 0.08) + phase) * (0.08 + sway * 0.08);
     } else {
-      plant.rotation.z = Math.sin(time * 0.25 + phase) * 0.018;
+      plant.rotation.z = Math.sin(time * (0.22 + sway * 0.14) + phase) * (0.008 + sway * 0.018);
     }
   }
 }
 
-function createResources(planet) {
+function createResources(planet, wind) {
   const geometries = {
     stem: new THREE.CylinderGeometry(0.12, 0.18, 1, 6),
     branch: new THREE.CylinderGeometry(0.075, 0.11, 1, 6),
@@ -251,9 +263,21 @@ function createResources(planet) {
   const shiftedB = shiftedPastel(accent, -0.16, 0.63);
   const warmGlow = shiftedPastel(atmosphere, 0.11, 0.72);
   const stemColor = base.clone().lerp(new THREE.Color("#173f4a"), 0.62);
+  const grassColor = planet.type === "jungle" || planet.type === "lush"
+    ? base.clone().lerp(new THREE.Color("#55b96b"), 0.62)
+    : planet.type === "toxic"
+      ? base.clone().lerp(new THREE.Color("#78d94f"), 0.58)
+      : shiftedA.clone().multiplyScalar(0.82);
 
-  const standard = (color, emissive, intensity, roughness = 0.58, metalness = 0.03) =>
-    new THREE.MeshStandardMaterial({
+  const windUniforms = {
+    time: { value: 0 },
+    direction: { value: wind?.direction.clone() || new THREE.Vector2(1, 0) },
+    strength: { value: wind?.strength || 0.4 },
+    gust: { value: wind?.gust || 0.4 },
+    speed: { value: wind?.speed || 0.5 }
+  };
+  const standard = (color, emissive, intensity, roughness = 0.58, metalness = 0.03, windResponse = 0.7) => {
+    const material = new THREE.MeshStandardMaterial({
       color,
       emissive,
       emissiveIntensity: intensity,
@@ -261,18 +285,57 @@ function createResources(planet) {
       metalness,
       side: THREE.DoubleSide
     });
+    installWindShader(material, windUniforms, windResponse);
+    return material;
+  };
 
   const materials = {
-    stem: standard(stemColor, atmosphere, 0.08, 0.76),
-    leafA: standard(shiftedA, shiftedB, 0.14, 0.62),
-    leafB: standard(shiftedB, shiftedA, 0.18, 0.55),
-    petal: standard(accent.clone().lerp(shiftedB, 0.55), warmGlow, 0.26, 0.38),
-    crystal: standard(atmosphere.clone().lerp(accent, 0.35), shiftedB, 0.48, 0.18, 0.34),
-    glow: standard(warmGlow, warmGlow, 0.68, 0.22),
-    softGlow: standard(shiftedA.clone().lerp(warmGlow, 0.45), warmGlow, 0.32, 0.36),
-    dark: standard(stemColor.clone().multiplyScalar(0.45), atmosphere, 0.04, 0.86)
+    stem: standard(stemColor, atmosphere, 0.08, 0.76, 0.03, 0.42),
+    grass: standard(grassColor, shiftedB, 0.08, 0.76, 0.01, 1.38),
+    leafA: standard(shiftedA, shiftedB, 0.14, 0.62, 0.03, 1.15),
+    leafB: standard(shiftedB, shiftedA, 0.18, 0.55, 0.03, 1.3),
+    petal: standard(accent.clone().lerp(shiftedB, 0.55), warmGlow, 0.26, 0.38, 0.03, 0.95),
+    crystal: standard(atmosphere.clone().lerp(accent, 0.35), shiftedB, 0.48, 0.18, 0.34, 0.1),
+    glow: standard(warmGlow, warmGlow, 0.68, 0.22, 0.03, 0.72),
+    softGlow: standard(shiftedA.clone().lerp(warmGlow, 0.45), warmGlow, 0.32, 0.36, 0.03, 0.86),
+    dark: standard(stemColor.clone().multiplyScalar(0.45), atmosphere, 0.04, 0.86, 0.03, 0.05)
   };
-  return { geometries, materials };
+  return { geometries, materials, windUniforms };
+}
+
+function installWindShader(material, uniforms, response) {
+  material.userData.windResponse = response;
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.windTime = uniforms.time;
+    shader.uniforms.windDirection = uniforms.direction;
+    shader.uniforms.windStrength = uniforms.strength;
+    shader.uniforms.windGust = uniforms.gust;
+    shader.uniforms.windSpeed = uniforms.speed;
+    shader.vertexShader = shader.vertexShader.replace(
+      "#include <common>",
+      `#include <common>
+      uniform float windTime;
+      uniform vec2 windDirection;
+      uniform float windStrength;
+      uniform float windGust;
+      uniform float windSpeed;`
+    );
+    shader.vertexShader = shader.vertexShader.replace(
+      "#include <begin_vertex>",
+      `#include <begin_vertex>
+      vec2 windWorld = (modelMatrix * vec4(position, 1.0)).xz;
+      #ifdef USE_INSTANCING
+        windWorld += instanceMatrix[3].xz;
+      #endif
+      float windHeight = clamp(position.y + .8, 0.0, 2.4);
+      float windPhase = dot(windWorld, vec2(.017, .013)) + windTime * (.65 + windSpeed);
+      float windWave = sin(windPhase) + sin(windPhase * 1.87 + 1.6) * .32;
+      float windBend = windStrength * ${response.toFixed(3)} * windHeight * (.12 + windGust * .12);
+      transformed.x += windDirection.x * windWave * windBend;
+      transformed.z += windDirection.y * windWave * windBend;`
+    );
+  };
+  material.customProgramCacheKey = () => `flora-wind-${response.toFixed(3)}`;
 }
 
 function shiftedPastel(color, hueShift, lightness) {
@@ -339,6 +402,7 @@ function createFloraSpecimen(archetype, rng, resources) {
   const builders = {
     "glow reeds": buildGlowReeds,
     "orb tree": buildOrbTree,
+    "canopy tree": buildCanopyTree,
     "crystal cactus": buildCrystalCactus,
     "helix spiral": buildHelixSpiral,
     "fan coral": buildFanCoral,
@@ -364,6 +428,56 @@ function createFloraSpecimen(archetype, rng, resources) {
     collisionRadius: meta.collisionRadius ?? 1.2,
     estimatedHeight: meta.estimatedHeight || 6,
     animated: meta.animated === true
+  };
+}
+
+function buildCanopyTree({ group, rng, geometries, materials }) {
+  const height = range(rng, 17, 34);
+  const trunkWidth = range(rng, 4.6, 7.8);
+  addScaled(
+    group,
+    geometries.stem,
+    materials.stem,
+    [0, height / 2, 0],
+    [trunkWidth, height, trunkWidth],
+    [range(rng, -0.025, 0.025), rng() * Math.PI, range(rng, -0.05, 0.05)]
+  );
+  const crownCount = intRange(rng, 4, 7);
+  for (let index = 0; index < crownCount; index += 1) {
+    const angle = index / crownCount * Math.PI * 2 + range(rng, -0.32, 0.32);
+    const start = new THREE.Vector3(0, height * range(rng, 0.52, 0.76), 0);
+    const reach = range(rng, 4.8, 9.8);
+    const end = new THREE.Vector3(
+      Math.cos(angle) * reach,
+      height * range(rng, 0.72, 1.02),
+      Math.sin(angle) * reach
+    );
+    addBranch(group, geometries.branch, materials.stem, start, end, range(rng, 2.8, 4.7));
+    const canopyMaterial = index % 3 === 0 ? materials.softGlow : index % 2 ? materials.leafA : materials.leafB;
+    const canopy = addScaled(
+      group,
+      geometries.bulb,
+      canopyMaterial,
+      [end.x, end.y + range(rng, 0.3, 1.6), end.z],
+      [range(rng, 3.4, 6.4), range(rng, 1.8, 4.1), range(rng, 3.4, 6.4)]
+    );
+    canopy.rotation.y = rng() * Math.PI;
+    if (index % 2 === 0) {
+      addScaled(
+        group,
+        geometries.halo,
+        materials.glow,
+        [end.x, end.y + range(rng, 1, 3), end.z],
+        [range(rng, 1.1, 2.1), range(rng, 1.1, 2.1), range(rng, 1.1, 2.1)],
+        [Math.PI / 2 + range(rng, -0.25, 0.25), 0, 0]
+      );
+    }
+  }
+  return {
+    collisionRadius: range(rng, 1.4, 2.4),
+    estimatedHeight: height + 5,
+    minScale: 0.78,
+    maxScale: 1.38
   };
 }
 
@@ -601,24 +715,42 @@ function addGroundCover(root, rng, profile, resources, centers, heightAt, surfac
   const count = intRange(rng, profile.groundCover[0], profile.groundCover[1]);
   if (!count) {
     root.add(new THREE.Group());
-    return;
+    return 0;
   }
-  const mesh = new THREE.InstancedMesh(resources.geometries.blade, resources.materials.leafA, count);
+  const mesh = new THREE.InstancedMesh(resources.geometries.blade, resources.materials.grass, count);
   mesh.name = "instanced alien ground cover";
   mesh.frustumCulled = true;
   const matrix = new THREE.Matrix4();
   const quaternion = new THREE.Quaternion();
   const scale = new THREE.Vector3();
+  const baseColor = resources.materials.grass.color.clone();
   for (let i = 0; i < count; i += 1) {
-    const position = groundCoverPlacement(rng, centers, surfaceSize, heightAt, exclusionZones);
+    const position = groundCoverPlacement(
+      rng,
+      centers,
+      surfaceSize,
+      heightAt,
+      exclusionZones,
+      count > 2000 ? 0.68 : 0.18
+    );
     quaternion.setFromEuler(new THREE.Euler(0, rng() * Math.PI * 2, range(rng, -0.18, 0.18)));
     const height = range(rng, 0.65, 2.3);
     scale.set(range(rng, 0.55, 1.3), height, range(rng, 0.55, 1.3));
     matrix.compose(new THREE.Vector3(position.x, position.y + height * 0.9, position.z), quaternion, scale);
     mesh.setMatrixAt(i, matrix);
+    mesh.setColorAt(
+      i,
+      baseColor.clone().offsetHSL(
+        range(rng, -0.035, 0.035),
+        range(rng, -0.08, 0.08),
+        range(rng, -0.08, 0.1)
+      )
+    );
   }
   mesh.instanceMatrix.needsUpdate = true;
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
   root.add(mesh);
+  return count;
 }
 
 function addBioluminescentDots(root, rng, profile, resources, centers, heightAt, surfaceSize, exclusionZones) {
@@ -643,11 +775,11 @@ function addBioluminescentDots(root, rng, profile, resources, centers, heightAt,
   root.add(mesh);
 }
 
-function groundCoverPlacement(rng, centers, surfaceSize, heightAt, exclusionZones) {
+function groundCoverPlacement(rng, centers, surfaceSize, heightAt, exclusionZones, uniformChance = 0.18) {
   let x = 0;
   let z = 0;
   for (let attempt = 0; attempt < 8; attempt += 1) {
-    const center = centers.length && rng() < 0.82 ? pick(rng, centers) : null;
+    const center = centers.length && rng() > uniformChance ? pick(rng, centers) : null;
     if (center) {
       const angle = rng() * Math.PI * 2;
       const radius = Math.sqrt(rng()) * center.radius * range(rng, 0.72, 1.35);
@@ -690,6 +822,7 @@ function archetypeNamePool(archetype) {
   const specific = {
     "glow reeds": ["Glow Reeds", "Lantern Reeds", "Lightstems", "Reed Choir"],
     "orb tree": ["Orb Tree", "Pearl Bough", "Moon Crown", "Sphere Canopy"],
+    "canopy tree": ["Canopy Tree", "Sky Bough", "Lantern Crown", "Cloudroot Tree"],
     "crystal cactus": ["Crystal Cactus", "Prism Thorn", "Quartz Garden", "Glass Cactus"],
     "helix spiral": ["Helix Spiral", "Spiral Vine", "Coil Bloom", "Twilight Helix"],
     "fan coral": ["Fan Coral", "Veil Fan", "Radiant Coral", "Silk Fan"],

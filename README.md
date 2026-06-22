@@ -11,6 +11,14 @@ npm run dev
 
 Open <http://localhost:5173>.
 
+Useful visual smoke previews:
+
+- `/?smoke=surface&biome=jungle`
+- `/?smoke=surface&biome=ocean`
+- `/?smoke=surface&biome=ice`
+- `/?smoke=surface&biome=crystal`
+- `/?smoke=surface-settlement` — representative humanoid settlement checkpoint
+
 ### Docker development
 
 The development container bind-mounts the project and runs Vite with file
@@ -108,6 +116,8 @@ continue to live in each player's browser `localStorage`.
 - Planet names, palettes, shaders, rings, moons, terrain, flora, species, and rare settlements are deterministic.
 - Creatures are assembled from 24 procedural body archetypes with extensive independent trait pools and animated at runtime.
 - Rare peaceful humanoid settlements generate small low-poly structures, inhabitants, and pronounceable seeded languages.
+- Landed environments use deterministic biome wind, wind-reactive flora and grass, animated water, optional rain, ice storms, crystal-shard drift, larger terrain profiles, and nearby celestial bodies.
+- Space nebulae use soft layered shader particles rather than hard-edged sprite blocks.
 - Scanned worlds, species, and settlements—including procedural portraits and full survey characteristics—are stored in the Space Index using `localStorage` per expedition seed.
 - Space and surface modes include collision responses for planets, asteroids, ruins, flora, and creatures.
 - Music and sound are synthesized in real time; there are no external image, music, model, or texture assets.

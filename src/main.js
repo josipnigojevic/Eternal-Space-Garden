@@ -286,9 +286,10 @@ class EndlessStarGarden {
   async land(planet) {
     if (this.transitioning) return;
     this.transitioning = true;
+    const celestialContext = this.surfaceCelestialContext(planet);
     this.audio.sound("land");
     await this.ui.showTransition(`Descending to ${planet.name}`, () => {
-      this.surface = new SurfaceWorld(planet, this.camera, this.input);
+      this.surface = new SurfaceWorld(planet, this.camera, this.input, celestialContext);
       this.mode = "surface";
       this.ship.visible = false;
       this.renderPass.scene = this.surface.scene;
@@ -299,6 +300,35 @@ class EndlessStarGarden {
       this.audio.setMood(planet.type);
     });
     this.transitioning = false;
+  }
+
+  surfaceCelestialContext(planet) {
+    const source = this.universe.planets.find((object) => object.userData.planet.id === planet.id);
+    if (!source) return { nearby: [] };
+    const sourcePosition = new THREE.Vector3();
+    source.getWorldPosition(sourcePosition);
+    const nearby = this.universe.planets
+      .filter((object) => object !== source)
+      .map((object) => {
+        const data = object.userData.planet;
+        const position = new THREE.Vector3();
+        object.getWorldPosition(position);
+        const direction = position.clone().sub(sourcePosition);
+        const distance = Math.max(1, direction.length());
+        direction.normalize();
+        direction.y = Math.abs(direction.y) * 0.55 + 0.2;
+        return {
+          distance,
+          direction,
+          size: THREE.MathUtils.clamp(data.radius / distance * 720, 17, 62),
+          colors: data.colors,
+          atmosphere: data.atmosphere,
+          rings: data.rings
+        };
+      })
+      .sort((a, b) => a.distance - b.distance)
+      .slice(0, 3);
+    return { nearby };
   }
 
   scanSurface() {
