@@ -1,20 +1,20 @@
 import * as THREE from "three";
 import { fbm2D, intRange, range, rngFrom } from "../core/random.js";
 import { createCreature, updateCreature } from "./species.js";
-import { createFloraField, updateFloraField } from "./flora.js";
 import { createSettlement, updateSettlement } from "./settlements.js";
 import {
   createSurfaceSky,
-  createWaterSurface,
   createWeatherSystem,
   createWindSystem,
-  updateWaterSurface,
   updateWeatherSystem,
   updateWindSystem
 } from "./surface-environment.js";
+import {
+  ACTIVE_SURFACE_CHUNKS,
+  SurfaceChunkManager,
+  surfaceWaterProfile
+} from "./surface-chunks.js";
 import { disposeObject } from "./dispose.js";
-
-export const SURFACE_SIZE = 2200;
 
 const TERRAIN_PROFILES = {
   jungle: { broad: 58, ridge: 22, mountain: 45, detail: 7, broadFreq: 0.00165, ridgeFreq: 0.0042, mountainFreq: 0.00072 },
@@ -43,15 +43,17 @@ export class SurfaceWorld {
     );
     this.rng = rngFrom(planet.seed, "surface");
     this.noiseSeed = Math.floor(this.rng() * 100000);
+    this.waterProfile = surfaceWaterProfile(planet);
     this.creatures = [];
+    this.staticScannables = [];
+    this.staticObstacles = [];
     this.scannables = [];
     this.obstacles = [];
-    this.floraAnimated = [];
-    this.floraWindUniforms = null;
     this.floraStats = null;
     this.settlementSystem = null;
-    this.water = null;
     this.weather = null;
+    this.surfaceChunks = null;
+    this.activeChunkLimit = ACTIVE_SURFACE_CHUNKS;
     this.yaw = 0;
     this.pitch = -0.08;
     this.speed = 0;
@@ -59,15 +61,24 @@ export class SurfaceWorld {
 
     this.buildLighting();
     this.buildSky();
-    this.buildTerrain();
     this.buildWeather();
     this.buildSettlement();
-    this.buildFlora();
     this.buildCreatures();
     this.drone = this.buildDrone();
     this.scene.add(this.drone);
-    this.drone.position.set(0, this.heightAt(0, 0) + 3.2, 0);
-    this.camera.position.set(0, this.drone.position.y + 7, 14);
+    const landing = this.findLandingPoint();
+    this.drone.position.set(landing.x, landing.y + 3.2, landing.z);
+    this.surfaceChunks = new SurfaceChunkManager({
+      scene: this.scene,
+      planet: this.planet,
+      heightAt: (x, z) => this.heightAt(x, z),
+      wind: this.wind,
+      exclusionZones: this.settlementSystem ? [this.settlementSystem.exclusionZone] : []
+    });
+    this.surfaceChunks.update(this.drone.position, 0, 0);
+    this.rebuildInteractionLists();
+    this.floraStats = this.surfaceChunks.stats;
+    this.camera.position.copy(this.drone.position).add(new THREE.Vector3(0, 7, 14));
   }
 
   buildLighting() {
@@ -114,73 +125,22 @@ export class SurfaceWorld {
     return THREE.MathUtils.lerp(rawHeight, terraced, terraceStrength);
   }
 
-  buildTerrain() {
-    const segments = 164;
-    const geometry = new THREE.PlaneGeometry(SURFACE_SIZE, SURFACE_SIZE, segments, segments);
-    geometry.rotateX(-Math.PI / 2);
-    const positions = geometry.attributes.position;
-    const colors = [];
-    const low = new THREE.Color(this.planet.colors[1]).multiplyScalar(0.3);
-    const mid = new THREE.Color(this.planet.colors[0]).multiplyScalar(0.62);
-    const high = new THREE.Color(this.planet.colors[2]).multiplyScalar(0.76);
-    for (let i = 0; i < positions.count; i += 1) {
-      const x = positions.getX(i);
-      const z = positions.getZ(i);
-      const y = this.heightAt(x, z);
-      positions.setY(i, y);
-      const normalized = THREE.MathUtils.clamp((y + 70) / 175, 0, 1);
-      const color = normalized < 0.55 ? low.clone().lerp(mid, normalized / 0.55) : mid.clone().lerp(high, (normalized - 0.55) / 0.45);
-      const moisture = fbm2D(x * 0.006, z * 0.006, this.noiseSeed + 20);
-      color.offsetHSL(moisture * 0.018, 0, fbm2D(x * 0.032, z * 0.032, this.noiseSeed + 20) * 0.065);
-      colors.push(color.r, color.g, color.b);
-    }
-    geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
-    geometry.computeVertexNormals();
-    const material = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: this.planet.type === "crystal" ? 0.28 : 0.88,
-      metalness: this.planet.type === "crystal" ? 0.45 : 0.04
-    });
-    const terrain = new THREE.Mesh(geometry, material);
-    this.scene.add(terrain);
-
-    if (this.planet.type === "ocean") {
-      this.water = createWaterSurface(this.planet, SURFACE_SIZE, -8, this.wind);
-      this.scene.add(this.water.mesh);
-    }
-  }
-
   buildWeather() {
     this.weather = createWeatherSystem(this.planet, this.wind);
     this.scene.add(this.weather.root);
-  }
-
-  buildFlora() {
-    const field = createFloraField({
-      planet: this.planet,
-      heightAt: (x, z) => this.heightAt(x, z),
-      surfaceSize: SURFACE_SIZE,
-      exclusionZones: this.settlementSystem ? [this.settlementSystem.exclusionZone] : [],
-      wind: this.wind
-    });
-    this.scene.add(field.root);
-    this.scannables.push(...field.scannables);
-    this.obstacles.push(...field.obstacles);
-    this.floraAnimated.push(...field.animated);
-    this.floraWindUniforms = field.windUniforms;
-    this.floraStats = field.stats;
   }
 
   buildSettlement() {
     this.settlementSystem = createSettlement({
       settlement: this.planet.settlement,
       planet: this.planet,
-      heightAt: (x, z) => this.heightAt(x, z)
+      heightAt: (x, z) => this.heightAt(x, z),
+      waterLevel: this.waterProfile.enabled ? this.waterProfile.level : -Infinity
     });
     if (!this.settlementSystem) return;
     this.scene.add(this.settlementSystem.root);
-    this.scannables.push(this.settlementSystem.root, ...this.settlementSystem.inhabitants);
-    this.obstacles.push(...this.settlementSystem.obstacles);
+    this.staticScannables.push(this.settlementSystem.root, ...this.settlementSystem.inhabitants);
+    this.staticObstacles.push(...this.settlementSystem.obstacles);
   }
 
   buildCreatures() {
@@ -203,13 +163,33 @@ export class SurfaceWorld {
           }
         }
         const y = this.heightAt(x, z);
+        if (this.waterProfile.enabled && y <= this.waterProfile.level + 1.5) continue;
         creature.position.set(x, y, z);
         creature.userData.baseY = y;
         this.scene.add(creature);
         this.creatures.push(creature);
-        this.scannables.push(creature);
+        this.staticScannables.push(creature);
       }
     });
+  }
+
+  findLandingPoint() {
+    const rng = rngFrom(this.planet.seed, "landing-site-v2");
+    for (let attempt = 0; attempt < 48; attempt += 1) {
+      const angle = attempt < 8 ? attempt / 8 * Math.PI * 2 : rng() * Math.PI * 2;
+      const radius = attempt === 0 ? 0 : range(rng, 24, 190);
+      const x = Math.cos(angle) * radius;
+      const z = Math.sin(angle) * radius;
+      const y = this.heightAt(x, z);
+      if (this.waterProfile.enabled && y <= this.waterProfile.level + 3) continue;
+      const slope = Math.max(
+        Math.abs(this.heightAt(x + 3, z) - y),
+        Math.abs(this.heightAt(x, z + 3) - y)
+      );
+      if (slope < 5) return { x, y, z };
+    }
+    const y = this.heightAt(0, 0);
+    return { x: 0, y: Math.max(y, this.waterProfile.level + 3), z: 0 };
   }
 
   buildDrone() {
@@ -305,8 +285,8 @@ export class SurfaceWorld {
     if (move.lengthSq()) move.normalize();
     const previousPosition = this.drone.position.clone();
     this.drone.position.addScaledVector(move, this.speed * delta);
-    this.drone.position.x = THREE.MathUtils.clamp(this.drone.position.x, -SURFACE_SIZE * 0.47, SURFACE_SIZE * 0.47);
-    this.drone.position.z = THREE.MathUtils.clamp(this.drone.position.z, -SURFACE_SIZE * 0.47, SURFACE_SIZE * 0.47);
+    const chunksChanged = this.surfaceChunks.update(this.drone.position, this.time, delta);
+    if (chunksChanged) this.rebuildInteractionLists();
     this.lastCollision = this.resolveObstacleCollisions(previousPosition);
     const ground = this.heightAt(this.drone.position.x, this.drone.position.z);
     this.drone.position.y = THREE.MathUtils.damp(this.drone.position.y, ground + 3.2 + Math.sin(this.time * 2.2) * 0.25, 8, delta);
@@ -318,10 +298,9 @@ export class SurfaceWorld {
     this.sky.position.copy(this.drone.position);
 
     this.creatures.forEach((creature) => updateCreature(creature, this.time, delta, this.drone.position));
-    updateFloraField(this.floraAnimated, this.time, this.wind, this.floraWindUniforms);
     updateSettlement(this.settlementSystem, this.time);
-    updateWaterSurface(this.water, this.wind, this.time);
     updateWeatherSystem(this.weather, this.wind, this.time, this.drone.position);
+    this.floraStats = this.surfaceChunks.stats;
 
     const cameraForward = new THREE.Vector3(Math.sin(this.yaw), Math.sin(this.pitch), Math.cos(this.yaw)).normalize();
     const desired = this.drone.position.clone().addScaledVector(cameraForward, -16).add(new THREE.Vector3(0, 7, 0));
@@ -349,6 +328,11 @@ export class SurfaceWorld {
       }
     });
     return nearest;
+  }
+
+  rebuildInteractionLists() {
+    this.scannables = [...this.staticScannables, ...this.surfaceChunks.getScannables()];
+    this.obstacles = [...this.staticObstacles, ...this.surfaceChunks.getObstacles()];
   }
 
   nearestSettlement(maxDistance = 44) {
@@ -410,11 +394,13 @@ export class SurfaceWorld {
   }
 
   dispose() {
+    this.surfaceChunks?.dispose();
     disposeObject(this.scene);
     this.creatures.length = 0;
+    this.staticScannables.length = 0;
+    this.staticObstacles.length = 0;
     this.scannables.length = 0;
     this.obstacles.length = 0;
-    this.floraAnimated.length = 0;
     this.settlementSystem = null;
   }
 }

@@ -91,14 +91,14 @@ export function generateSettlementData(planet, force = false) {
   };
 }
 
-export function createSettlement({ settlement, planet, heightAt }) {
+export function createSettlement({ settlement, planet, heightAt, waterLevel = -Infinity }) {
   if (!settlement) return null;
   const rng = rngFrom(settlement.seed, "surface-layout");
   const root = new THREE.Group();
   root.name = settlement.name;
   root.userData.settlement = settlement;
 
-  const center = findSettlementCenter(rng, heightAt);
+  const center = findSettlementCenter(rng, heightAt, waterLevel);
   const baseY = heightAt(center.x, center.z);
   root.position.set(center.x, baseY, center.z);
 
@@ -195,14 +195,17 @@ export function updateSettlement(system, time) {
   }
 }
 
-function findSettlementCenter(rng, heightAt) {
+function findSettlementCenter(rng, heightAt, waterLevel) {
   let fallback = null;
+  let highest = { x: 88, z: 0, y: heightAt(88, 0) };
   for (let attempt = 0; attempt < 18; attempt += 1) {
     const angle = rng() * Math.PI * 2;
     const radius = range(rng, 72, 128);
     const x = Math.cos(angle) * radius;
     const z = Math.sin(angle) * radius;
     const y = heightAt(x, z);
+    if (y > highest.y) highest = { x, z, y };
+    if (y <= waterLevel + 4) continue;
     fallback = { x, z };
     const slope = Math.max(
       Math.abs(heightAt(x + 12, z) - y),
@@ -212,7 +215,7 @@ function findSettlementCenter(rng, heightAt) {
     );
     if (slope < 8) return fallback;
   }
-  return fallback || { x: 88, z: 0 };
+  return fallback || { x: highest.x, z: highest.z };
 }
 
 function createStructure(type, rng, materials) {

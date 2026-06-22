@@ -1,0 +1,421 @@
+import * as THREE from "three";
+import { intRange, range, rngFrom } from "../core/random.js";
+import { createFloraField, updateFloraField } from "./flora.js";
+import { createWaterSurface } from "./surface-environment.js";
+import { disposeObject } from "./dispose.js";
+
+export const SURFACE_CHUNK_SIZE = 560;
+export const ACTIVE_SURFACE_CHUNKS = 9;
+
+const HALF_CHUNK = SURFACE_CHUNK_SIZE / 2;
+const TERRAIN_SEGMENTS = 64;
+const GRASS_TARGETS = {
+  jungle: [18000, 23000],
+  lush: [16000, 21000],
+  toxic: [9000, 12500],
+  ocean: [4800, 7200],
+  rocky: [900, 1500],
+  crystal: [650, 1100],
+  ice: [260, 520],
+  desert: [140, 300],
+  barren: [60, 150]
+};
+
+export class SurfaceChunkManager {
+  constructor({ scene, planet, heightAt, wind, exclusionZones = [] }) {
+    this.scene = scene;
+    this.planet = planet;
+    this.heightAt = heightAt;
+    this.wind = wind;
+    this.exclusionZones = exclusionZones;
+    this.chunks = new Map();
+    this.currentChunk = { x: Number.NaN, z: Number.NaN };
+    this.water = surfaceWaterProfile(planet);
+    this.stats = {
+      activeChunks: 0,
+      grassInstances: 0,
+      floraFeatures: 0
+    };
+  }
+
+  update(playerPosition, time, delta) {
+    const next = this.chunkFromPosition(playerPosition);
+    let listsChanged = false;
+    if (next.x !== this.currentChunk.x || next.z !== this.currentChunk.z) {
+      this.currentChunk = next;
+      listsChanged = this.refreshChunks();
+    }
+    for (const chunk of this.chunks.values()) {
+      this.updateReveal(chunk, delta);
+      if (chunk.grass?.material.userData.grassUniforms) {
+        const uniforms = chunk.grass.material.userData.grassUniforms;
+        uniforms.time.value = time;
+        uniforms.direction.value.copy(this.wind.direction);
+        uniforms.strength.value = this.wind.strength;
+        uniforms.gust.value = this.wind.gust;
+      }
+      updateFloraField(chunk.animated, time, this.wind, chunk.windUniforms);
+    }
+    return listsChanged;
+  }
+
+  chunkFromPosition(position) {
+    return {
+      x: Math.floor((position.x + HALF_CHUNK) / SURFACE_CHUNK_SIZE),
+      z: Math.floor((position.z + HALF_CHUNK) / SURFACE_CHUNK_SIZE)
+    };
+  }
+
+  refreshChunks() {
+    const wanted = new Set();
+    for (let dz = -1; dz <= 1; dz += 1) {
+      for (let dx = -1; dx <= 1; dx += 1) {
+        const x = this.currentChunk.x + dx;
+        const z = this.currentChunk.z + dz;
+        const key = `${x},${z}`;
+        wanted.add(key);
+        if (!this.chunks.has(key)) this.createChunk(x, z);
+      }
+    }
+    for (const [key, chunk] of this.chunks) {
+      if (!wanted.has(key)) this.removeChunk(key, chunk);
+    }
+    this.recalculateStats();
+    return true;
+  }
+
+  createChunk(chunkX, chunkZ) {
+    const key = `${chunkX},${chunkZ}`;
+    const originX = chunkX * SURFACE_CHUNK_SIZE;
+    const originZ = chunkZ * SURFACE_CHUNK_SIZE;
+    const rng = rngFrom(this.planet.seed, "surface-chunk-v1", chunkX, chunkZ);
+    const root = new THREE.Group();
+    root.name = `Surface chunk ${key}`;
+    root.position.set(originX, 0, originZ);
+
+    const terrain = this.createTerrain(originX, originZ);
+    root.add(terrain);
+
+    let water = null;
+    if (this.water.enabled) {
+      water = createWaterSurface(this.planet, SURFACE_CHUNK_SIZE, this.water.level);
+      root.add(water.mesh);
+    }
+
+    const localExclusionZones = this.exclusionZones
+      .filter((zone) => (
+        Math.abs(zone.x - originX) < HALF_CHUNK + zone.radius &&
+        Math.abs(zone.z - originZ) < HALF_CHUNK + zone.radius
+      ))
+      .map((zone) => ({ x: zone.x - originX, z: zone.z - originZ, radius: zone.radius }));
+
+    const grass = this.createDenseGrass(chunkX, chunkZ, originX, originZ, localExclusionZones);
+    if (grass) root.add(grass.mesh);
+
+    const featureScale = this.planet.type === "jungle" || this.planet.type === "lush" ? 0.115 : 0.13;
+    const field = createFloraField({
+      planet: this.planet,
+      heightAt: (x, z) => this.heightAt(originX + x, originZ + z),
+      surfaceSize: SURFACE_CHUNK_SIZE,
+      exclusionZones: localExclusionZones,
+      wind: this.wind,
+      fieldKey: key,
+      featureScale,
+      groundCoverScale: 0,
+      glowScale: 0.16,
+      showcaseCount: chunkX === 0 && chunkZ === 0 ? 4 : 0,
+      placementFilter: (x, z, y) => this.isDryGround(y) && this.isTraversable(originX + x, originZ + z, y)
+    });
+    root.add(field.root);
+
+    const chunk = {
+      key,
+      coords: { x: chunkX, z: chunkZ },
+      root,
+      terrain,
+      water,
+      grass,
+      scannables: field.scannables,
+      obstacles: field.obstacles,
+      animated: field.animated,
+      windUniforms: field.windUniforms,
+      floraStats: field.stats,
+      revealAge: 0,
+      revealDelay: range(rng, 0.03, 0.18),
+      revealDuration: range(rng, 1.25, 1.9),
+      revealMaterials: [],
+      revealed: false
+    };
+    this.prepareReveal(chunk);
+    this.scene.add(root);
+    this.chunks.set(key, chunk);
+  }
+
+  createTerrain(originX, originZ) {
+    const geometry = new THREE.PlaneGeometry(
+      SURFACE_CHUNK_SIZE,
+      SURFACE_CHUNK_SIZE,
+      TERRAIN_SEGMENTS,
+      TERRAIN_SEGMENTS
+    );
+    geometry.rotateX(-Math.PI / 2);
+    const positions = geometry.attributes.position;
+    const colors = [];
+    const low = new THREE.Color(this.planet.colors[1]).multiplyScalar(0.3);
+    const mid = new THREE.Color(this.planet.colors[0]).multiplyScalar(0.62);
+    const high = new THREE.Color(this.planet.colors[2]).multiplyScalar(0.76);
+    for (let index = 0; index < positions.count; index += 1) {
+      const localX = positions.getX(index);
+      const localZ = positions.getZ(index);
+      const worldX = originX + localX;
+      const worldZ = originZ + localZ;
+      const y = this.heightAt(worldX, worldZ);
+      positions.setY(index, y);
+      const normalized = THREE.MathUtils.clamp((y + 70) / 175, 0, 1);
+      const color = normalized < 0.55
+        ? low.clone().lerp(mid, normalized / 0.55)
+        : mid.clone().lerp(high, (normalized - 0.55) / 0.45);
+      const tint = Math.sin(worldX * 0.008 + worldZ * 0.006) * 0.018;
+      color.offsetHSL(tint, 0, tint * 0.8);
+      colors.push(color.r, color.g, color.b);
+    }
+    geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+    geometry.computeVertexNormals();
+    const material = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: this.planet.type === "crystal" ? 0.28 : 0.9,
+      metalness: this.planet.type === "crystal" ? 0.42 : 0.03
+    });
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.name = "streamed surface terrain";
+    return mesh;
+  }
+
+  createDenseGrass(chunkX, chunkZ, originX, originZ, exclusionZones) {
+    const targetRange = GRASS_TARGETS[this.planet.type] || GRASS_TARGETS.rocky;
+    const rng = rngFrom(this.planet.seed, "dense-surface-grass-v1", chunkX, chunkZ);
+    const target = intRange(rng, targetRange[0], targetRange[1]);
+    if (!target) return null;
+
+    const geometry = createGrassClumpGeometry(rngFrom(this.planet.seed, "grass-geometry"));
+    const material = createGrassMaterial(this.planet, this.wind);
+    const mesh = new THREE.InstancedMesh(geometry, material, target);
+    mesh.name = "dense instanced surface grass";
+    mesh.frustumCulled = true;
+    const matrix = new THREE.Matrix4();
+    const quaternion = new THREE.Quaternion();
+    const scale = new THREE.Vector3();
+    const position = new THREE.Vector3();
+    let placed = 0;
+
+    for (let attempt = 0; attempt < target * 4 && placed < target; attempt += 1) {
+      const localX = range(rng, -HALF_CHUNK, HALF_CHUNK);
+      const localZ = range(rng, -HALF_CHUNK, HALF_CHUNK);
+      if (insideExclusionZone(localX, localZ, exclusionZones, 2)) continue;
+      const worldX = originX + localX;
+      const worldZ = originZ + localZ;
+      const y = this.heightAt(worldX, worldZ);
+      if (!this.isDryGround(y) || !this.isTraversable(worldX, worldZ, y)) continue;
+      quaternion.setFromEuler(new THREE.Euler(
+        range(rng, -0.035, 0.035),
+        rng() * Math.PI * 2,
+        range(rng, -0.035, 0.035)
+      ));
+      const height = range(rng, 0.58, this.planet.type === "jungle" ? 1.38 : 1.12);
+      const width = range(rng, 0.92, this.planet.type === "jungle" ? 1.62 : 1.42);
+      scale.set(width, height, width);
+      position.set(localX, y + 0.02, localZ);
+      matrix.compose(position, quaternion, scale);
+      mesh.setMatrixAt(placed, matrix);
+      placed += 1;
+    }
+    mesh.count = placed;
+    mesh.instanceMatrix.needsUpdate = true;
+    return { mesh, material, count: placed };
+  }
+
+  isDryGround(height) {
+    return !this.water.enabled || height > this.water.level + 0.65;
+  }
+
+  isTraversable(x, z, height) {
+    const slope = Math.max(
+      Math.abs(this.heightAt(x + 2.5, z) - height),
+      Math.abs(this.heightAt(x, z + 2.5) - height)
+    );
+    return slope < 4.8;
+  }
+
+  prepareReveal(chunk) {
+    const materials = new Map();
+    chunk.root.traverse((object) => {
+      const objectMaterials = Array.isArray(object.material) ? object.material : [object.material];
+      for (const material of objectMaterials) {
+        if (!material || materials.has(material.uuid)) continue;
+        const entry = {
+          material,
+          opacity: material.opacity,
+          transparent: material.transparent,
+          depthWrite: material.depthWrite
+        };
+        material.transparent = true;
+        material.opacity = 0;
+        material.needsUpdate = true;
+        materials.set(material.uuid, entry);
+      }
+    });
+    chunk.revealMaterials = [...materials.values()];
+  }
+
+  updateReveal(chunk, delta) {
+    if (chunk.revealed) return;
+    chunk.revealAge += delta;
+    const raw = THREE.MathUtils.clamp(
+      (chunk.revealAge - chunk.revealDelay) / chunk.revealDuration,
+      0,
+      1
+    );
+    const reveal = raw * raw * (3 - 2 * raw);
+    for (const entry of chunk.revealMaterials) entry.material.opacity = entry.opacity * reveal;
+    if (raw < 1) return;
+    for (const entry of chunk.revealMaterials) {
+      entry.material.opacity = entry.opacity;
+      entry.material.transparent = entry.transparent;
+      entry.material.depthWrite = entry.depthWrite;
+      entry.material.needsUpdate = true;
+    }
+    chunk.revealMaterials.length = 0;
+    chunk.revealed = true;
+  }
+
+  removeChunk(key, chunk) {
+    chunk.scannables.length = 0;
+    chunk.obstacles.length = 0;
+    chunk.animated.length = 0;
+    chunk.revealMaterials.length = 0;
+    disposeObject(chunk.root);
+    this.chunks.delete(key);
+  }
+
+  getScannables() {
+    return [...this.chunks.values()].flatMap((chunk) => chunk.scannables);
+  }
+
+  getObstacles() {
+    return [...this.chunks.values()].flatMap((chunk) => chunk.obstacles);
+  }
+
+  recalculateStats() {
+    this.stats.activeChunks = this.chunks.size;
+    this.stats.grassInstances = [...this.chunks.values()]
+      .reduce((total, chunk) => total + (chunk.grass?.count || 0), 0);
+    this.stats.floraFeatures = [...this.chunks.values()]
+      .reduce((total, chunk) => total + chunk.floraStats.featureCount, 0);
+  }
+
+  dispose() {
+    for (const [key, chunk] of this.chunks) this.removeChunk(key, chunk);
+  }
+}
+
+export function surfaceWaterProfile(planet) {
+  const coverage = Number(planet.waterCoverage ?? (
+    planet.type === "ocean" ? 84 :
+      planet.type === "jungle" ? 38 :
+        planet.type === "toxic" ? 24 : 0
+  ));
+  if (planet.type === "ice" || planet.type === "desert") return { enabled: false, level: -Infinity };
+  if (planet.type === "ocean") return { enabled: true, level: 5 + coverage * 0.025 };
+  if (planet.type === "jungle" || planet.type === "lush") {
+    return { enabled: true, level: -4 + coverage * 0.065 };
+  }
+  if (planet.type === "toxic" && coverage >= 12) {
+    return { enabled: true, level: -12 + coverage * 0.08 };
+  }
+  if ((planet.type === "rocky" || planet.type === "crystal") && coverage >= 56) {
+    return { enabled: true, level: -18 + coverage * 0.08 };
+  }
+  return { enabled: false, level: -Infinity };
+}
+
+function createGrassClumpGeometry(rng) {
+  const positions = [];
+  const normals = [];
+  const blades = 9;
+  for (let index = 0; index < blades; index += 1) {
+    const angle = index / blades * Math.PI * 2 + range(rng, -0.3, 0.3);
+    const baseRadius = range(rng, 0.12, 0.48);
+    const baseX = Math.cos(angle) * baseRadius;
+    const baseZ = Math.sin(angle) * baseRadius;
+    const width = range(rng, 0.04, 0.085);
+    const height = range(rng, 0.58, 1.18);
+    const lean = range(rng, 0.12, 0.42);
+    const sideX = Math.cos(angle + Math.PI / 2) * width;
+    const sideZ = Math.sin(angle + Math.PI / 2) * width;
+    const tipX = baseX + Math.cos(angle) * lean;
+    const tipZ = baseZ + Math.sin(angle) * lean;
+    positions.push(
+      baseX - sideX, 0, baseZ - sideZ,
+      baseX + sideX, 0, baseZ + sideZ,
+      tipX, height, tipZ
+    );
+    const normal = new THREE.Vector3(-Math.sin(angle), 0.35, Math.cos(angle)).normalize();
+    for (let vertex = 0; vertex < 3; vertex += 1) normals.push(normal.x, normal.y, normal.z);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+  return geometry;
+}
+
+function createGrassMaterial(planet, wind) {
+  const material = new THREE.MeshBasicMaterial({
+    color: grassPalette(planet),
+    side: THREE.DoubleSide
+  });
+  const uniforms = {
+    time: { value: 0 },
+    direction: { value: wind.direction.clone() },
+    strength: { value: wind.strength },
+    gust: { value: wind.gust }
+  };
+  material.userData.grassUniforms = uniforms;
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.grassTime = uniforms.time;
+    shader.uniforms.grassWindDirection = uniforms.direction;
+    shader.uniforms.grassWindStrength = uniforms.strength;
+    shader.uniforms.grassWindGust = uniforms.gust;
+    shader.vertexShader = shader.vertexShader.replace(
+      "#include <common>",
+      `#include <common>
+      uniform float grassTime;
+      uniform vec2 grassWindDirection;
+      uniform float grassWindStrength;
+      uniform float grassWindGust;`
+    );
+    shader.vertexShader = shader.vertexShader.replace(
+      "#include <begin_vertex>",
+      `#include <begin_vertex>
+      vec2 grassWorld = (modelMatrix * instanceMatrix * vec4(position, 1.0)).xz;
+      float grassHeight = clamp(position.y, 0.0, 1.4);
+      float grassWave = sin(dot(grassWorld, vec2(.052, .038)) + grassTime * 1.25)
+        + sin(dot(grassWorld, vec2(-.027, .061)) + grassTime * .72) * .34;
+      float grassBend = grassHeight * grassHeight * grassWindStrength * (.18 + grassWindGust * .16);
+      transformed.x += grassWindDirection.x * grassWave * grassBend;
+      transformed.z += grassWindDirection.y * grassWave * grassBend;`
+    );
+  };
+  material.customProgramCacheKey = () => "dense-grass-v1";
+  return material;
+}
+
+function grassPalette(planet) {
+  if (planet.type === "jungle" || planet.type === "lush") return new THREE.Color("#91df62");
+  if (planet.type === "toxic") return new THREE.Color("#d5e84b");
+  if (planet.type === "ocean") return new THREE.Color(planet.colors[2]).lerp(new THREE.Color("#82d68a"), 0.64);
+  return new THREE.Color(planet.colors[0]).lerp(new THREE.Color(planet.colors[2]), 0.35).multiplyScalar(0.72);
+}
+
+function insideExclusionZone(x, z, zones, padding = 0) {
+  return zones.some((zone) => Math.hypot(x - zone.x, z - zone.z) < zone.radius + padding);
+}

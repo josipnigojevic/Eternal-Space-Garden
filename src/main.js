@@ -73,22 +73,36 @@ class EndlessStarGarden {
             this.universe.update(this.ship.position, frame / 60, 1 / 60);
           }
         }
-        if (smokeMode === "surface" || smokeMode === "surface-settlement") {
+        if (
+          smokeMode === "surface" ||
+          smokeMode === "surface-grass" ||
+          smokeMode === "surface-water" ||
+          smokeMode === "surface-settlement"
+        ) {
           const home = this.universe.planets.find((object) => object.userData.planet.isHome);
           if (home) {
-            if (smokeBiome && PLANET_TYPES[smokeBiome]) {
-              const config = PLANET_TYPES[smokeBiome];
+            const requestedBiome = smokeMode === "surface-grass"
+              ? "jungle"
+              : smokeMode === "surface-water"
+                ? "ocean"
+                : smokeBiome;
+            if (requestedBiome && PLANET_TYPES[requestedBiome]) {
+              const config = PLANET_TYPES[requestedBiome];
               Object.assign(home.userData.planet, {
-                type: smokeBiome,
+                type: requestedBiome,
                 typeLabel: config.label,
                 colors: config.colors,
-                atmosphere: config.atmosphere
+                atmosphere: config.atmosphere,
+                waterCoverage: requestedBiome === "ocean" ? 88 : requestedBiome === "jungle" ? 46 : requestedBiome === "toxic" ? 34 : home.userData.planet.waterCoverage
               });
             }
             if (smokeMode === "surface-settlement") {
               home.userData.planet.settlement = generateSettlementData(home.userData.planet, true);
             }
             await this.land(home.userData.planet);
+            if (smokeMode === "surface-grass" || smokeMode === "surface-water") {
+              for (let frame = 0; frame < 180; frame += 1) this.surface.update(1 / 60);
+            }
             if (smokeMode === "surface-settlement" && this.surface.settlementSystem) {
               const settlementPosition = this.surface.settlementSystem.root.position;
               this.surface.drone.position.set(
@@ -422,9 +436,13 @@ class EndlessStarGarden {
     while (this.frameTimes.length && this.frameTimes[0] < now - 1000) this.frameTimes.shift();
     if (this.started && elapsed - this.lastDebugUpdate > 0.25) {
       this.lastDebugUpdate = elapsed;
+      const surfaceDebug = this.mode === "surface" && this.surface;
       this.ui.updateDebug({
-        chunk: this.universe.currentChunk,
-        activeChunks: this.universe.chunks.size,
+        chunk: surfaceDebug
+          ? { ...this.surface.surfaceChunks.currentChunk, y: null }
+          : this.universe.currentChunk,
+        activeChunks: surfaceDebug ? this.surface.surfaceChunks.chunks.size : this.universe.chunks.size,
+        chunkLimit: surfaceDebug ? this.surface.activeChunkLimit : 27,
         fps: this.frameTimes.length,
         seed: this.seed,
         mode: this.mode

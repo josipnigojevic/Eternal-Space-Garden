@@ -279,8 +279,11 @@ export class UIManager {
     this.debug.classList.toggle("hidden");
   }
 
-  updateDebug({ chunk, activeChunks, fps, seed, mode }) {
-    this.debug.innerHTML = `MODE ${mode.toUpperCase()}<br>CHUNK ${chunk.x}, ${chunk.y}, ${chunk.z}<br>ACTIVE ${activeChunks} / 27<br>FPS ${fps}<br>SEED ${seed}`;
+  updateDebug({ chunk, activeChunks, chunkLimit = 27, fps, seed, mode }) {
+    const coordinates = chunk.y === null || chunk.y === undefined
+      ? `${chunk.x}, ${chunk.z}`
+      : `${chunk.x}, ${chunk.y}, ${chunk.z}`;
+    this.debug.innerHTML = `MODE ${mode.toUpperCase()}<br>CHUNK ${coordinates}<br>ACTIVE ${activeChunks} / ${chunkLimit}<br>FPS ${fps}<br>SEED ${seed}`;
   }
 
   setMuted(muted) {

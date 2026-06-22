@@ -228,69 +228,32 @@ function createCelestialBody(body, rng) {
   return group;
 }
 
-export function createWaterSurface(planet, surfaceSize, waterLevel, wind) {
-  const geometry = new THREE.PlaneGeometry(surfaceSize, surfaceSize, 96, 96);
+export function createWaterSurface(planet, surfaceSize, waterLevel) {
+  const geometry = new THREE.PlaneGeometry(surfaceSize + 2, surfaceSize + 2, 1, 1);
   geometry.rotateX(-Math.PI / 2);
-  const deep = new THREE.Color(planet.colors[1]).multiplyScalar(0.36);
-  const shallow = new THREE.Color(planet.atmosphere).lerp(new THREE.Color(planet.colors[2]), 0.28).multiplyScalar(0.78);
-  const material = new THREE.ShaderMaterial({
-    uniforms: {
-      time: { value: 0 },
-      windDirection: { value: wind.direction.clone() },
-      windStrength: { value: wind.strength },
-      deepColor: { value: deep },
-      shallowColor: { value: shallow }
-    },
-    vertexShader: `
-      uniform float time;
-      uniform vec2 windDirection;
-      uniform float windStrength;
-      varying float vWave;
-      varying vec3 vWorld;
-      void main() {
-        vec3 p = position;
-        float along = dot(p.xz, normalize(windDirection + vec2(.0001)));
-        float crosswind = dot(p.xz, vec2(-windDirection.y, windDirection.x));
-        float waveA = sin(along * .035 + time * (1.0 + windStrength)) * (0.55 + windStrength * .65);
-        float waveB = sin(crosswind * .057 - time * .72) * .34;
-        float waveC = sin((p.x + p.z) * .018 + time * .38) * .24;
-        p.y += waveA + waveB + waveC;
-        vWave = waveA + waveB;
-        vec4 world = modelMatrix * vec4(p, 1.0);
-        vWorld = world.xyz;
-        gl_Position = projectionMatrix * viewMatrix * world;
-      }
-    `,
-    fragmentShader: `
-      uniform float time;
-      uniform vec3 deepColor;
-      uniform vec3 shallowColor;
-      varying float vWave;
-      varying vec3 vWorld;
-      void main() {
-        float shimmer = pow(.5 + .5 * sin(vWorld.x * .075 + vWorld.z * .055 + time * 1.7 + vWave * 2.0), 7.0);
-        float bands = .5 + .5 * sin(vWorld.x * .014 - vWorld.z * .019 + time * .25);
-        float fresnel = pow(1.0 - abs(normalize(cameraPosition - vWorld).y), 2.0);
-        vec3 color = mix(deepColor, shallowColor, .2 + bands * .2 + vWave * .06 + fresnel * .24);
-        color += shallowColor * shimmer * .58;
-        gl_FragColor = vec4(color, .5);
-      }
-    `,
+  const toxic = planet.type === "toxic";
+  const color = toxic
+    ? new THREE.Color("#ff7b24")
+    : planet.type === "jungle" || planet.type === "lush"
+      ? new THREE.Color("#30b7c1").lerp(new THREE.Color(planet.atmosphere), 0.08)
+      : planet.type === "ocean"
+        ? new THREE.Color("#2ea7db").lerp(new THREE.Color(planet.atmosphere), 0.08)
+        : new THREE.Color(planet.atmosphere).lerp(new THREE.Color(planet.colors[2]), 0.2);
+  const material = new THREE.MeshStandardMaterial({
+    color,
+    emissive: toxic ? new THREE.Color("#7a2108") : color.clone().multiplyScalar(0.1),
+    emissiveIntensity: toxic ? 0.3 : 0.08,
     transparent: true,
+    opacity: toxic ? 0.5 : 0.46,
+    roughness: 0.82,
+    metalness: 0,
     depthWrite: false,
     side: THREE.DoubleSide
   });
   const mesh = new THREE.Mesh(geometry, material);
-  mesh.name = "animated planetary water";
+  mesh.name = toxic ? "static toxic water" : "static planetary water";
   mesh.position.y = waterLevel;
   return { mesh, material };
-}
-
-export function updateWaterSurface(water, wind, time) {
-  if (!water) return;
-  water.material.uniforms.time.value = time;
-  water.material.uniforms.windDirection.value.copy(wind.direction);
-  water.material.uniforms.windStrength.value = wind.strength;
 }
 
 export function createWeatherSystem(planet, wind) {

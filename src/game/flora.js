@@ -143,8 +143,20 @@ const SCAN_DETAILS = [
 ];
 const RARITIES = ["common", "common", "uncommon", "uncommon", "rare", "mythic"];
 
-export function createFloraField({ planet, heightAt, surfaceSize = 2200, exclusionZones = [], wind }) {
-  const rng = rngFrom(planet.seed, "flora-field-v2");
+export function createFloraField({
+  planet,
+  heightAt,
+  surfaceSize = 2200,
+  exclusionZones = [],
+  wind,
+  fieldKey = "primary",
+  featureScale = 1,
+  groundCoverScale = 1,
+  glowScale = 1,
+  showcaseCount,
+  placementFilter
+}) {
+  const rng = rngFrom(planet.seed, "flora-field-v3", fieldKey);
   const profile = BIOME_PROFILES[planet.type] || BIOME_PROFILES.rocky;
   const root = new THREE.Group();
   root.name = `${planet.name} flora field`;
@@ -154,14 +166,26 @@ export function createFloraField({ planet, heightAt, surfaceSize = 2200, exclusi
   const animated = [];
   const batches = new Map();
   const archetypeCounts = {};
-  const clusterCenters = createClusterCenters(rng, profile, surfaceSize, heightAt, exclusionZones);
-  const featureCount = intRange(rng, profile.features[0], profile.features[1]);
+  const clusterCount = scaledRange(profile.clusters, Math.max(0.22, Math.sqrt(featureScale)));
+  const clusterCenters = createClusterCenters(rng, clusterCount, surfaceSize, heightAt, exclusionZones, placementFilter);
+  const featureRange = scaledRange(profile.features, featureScale);
+  const featureCount = intRange(rng, featureRange[0], featureRange[1]);
+  const localShowcaseCount = showcaseCount ?? Math.min(featureCount, Math.round(profile.showcase * featureScale));
   let placedFeatureCount = 0;
 
   for (let index = 0; index < featureCount; index += 1) {
-    const placement = featurePlacement(rng, index, profile.showcase, clusterCenters, surfaceSize, heightAt, exclusionZones);
+    const placement = featurePlacement(
+      rng,
+      index,
+      localShowcaseCount,
+      clusterCenters,
+      surfaceSize,
+      heightAt,
+      exclusionZones,
+      placementFilter
+    );
     if (!placement) continue;
-    const archetype = index < profile.showcase ? profile.weights[index % profile.weights.length] : pick(rng, profile.weights);
+    const archetype = index < localShowcaseCount ? profile.weights[index % profile.weights.length] : pick(rng, profile.weights);
     const specimenRng = rngFrom(planet.seed, "flora-specimen", index, archetype);
     archetypeCounts[archetype] = (archetypeCounts[archetype] || 0) + 1;
     const specimen = createFloraSpecimen(archetype, specimenRng, resources);
@@ -170,7 +194,7 @@ export function createFloraField({ planet, heightAt, surfaceSize = 2200, exclusi
     specimen.group.userData.baseRotation = specimen.group.rotation.y;
     const scale = range(specimenRng, specimen.minScale, specimen.maxScale) * (index === 0 ? 1.15 : 1);
     specimen.group.scale.setScalar(scale);
-    specimen.group.userData.flora = generateFloraData(planet, archetype, specimenRng, specimen, scale, index);
+    specimen.group.userData.flora = generateFloraData(planet, archetype, specimenRng, specimen, scale, index, fieldKey);
     placedFeatureCount += 1;
 
     const isScannable = index === 0 || index % Math.max(5, Math.floor(featureCount / 8)) === 0;
@@ -193,8 +217,19 @@ export function createFloraField({ planet, heightAt, surfaceSize = 2200, exclusi
   }
 
   const batchCount = flushBatches(root, batches);
-  const groundCoverCount = addGroundCover(root, rng, profile, resources, clusterCenters, heightAt, surfaceSize, exclusionZones);
-  addBioluminescentDots(root, rng, profile, resources, clusterCenters, heightAt, surfaceSize, exclusionZones);
+  const groundCoverRange = scaledRange(profile.groundCover, groundCoverScale);
+  const glowRange = scaledRange(profile.glowDots, glowScale);
+  const groundCoverCount = addGroundCover(
+    root,
+    rng,
+    groundCoverRange,
+    resources,
+    clusterCenters,
+    heightAt,
+    surfaceSize,
+    exclusionZones
+  );
+  addBioluminescentDots(root, rng, glowRange, resources, clusterCenters, heightAt, surfaceSize, exclusionZones);
 
   return {
     root,
@@ -346,8 +381,16 @@ function shiftedPastel(color, hueShift, lightness) {
   return result;
 }
 
-function createClusterCenters(rng, profile, surfaceSize, heightAt, exclusionZones) {
-  const count = intRange(rng, profile.clusters[0], profile.clusters[1]);
+function scaledRange(source, scale) {
+  if (scale <= 0) return [0, 0];
+  return [
+    Math.max(0, Math.round(source[0] * scale)),
+    Math.max(0, Math.round(source[1] * scale))
+  ];
+}
+
+function createClusterCenters(rng, clusterRange, surfaceSize, heightAt, exclusionZones, placementFilter) {
+  const count = intRange(rng, clusterRange[0], clusterRange[1]);
   const centers = [];
   for (let i = 0; i < count; i += 1) {
     const nearby = i < Math.min(3, count);
@@ -356,17 +399,19 @@ function createClusterCenters(rng, profile, surfaceSize, heightAt, exclusionZone
     const x = nearby ? Math.sin(angle) * radius : Math.cos(angle) * radius;
     const z = nearby ? Math.cos(angle) * radius : Math.sin(angle) * radius;
     if (insideExclusionZone(x, z, exclusionZones, 18)) continue;
+    const y = heightAt(x, z);
+    if (placementFilter && !placementFilter(x, z, y)) continue;
     centers.push({
       x,
       z,
-      y: heightAt(x, z),
+      y,
       radius: nearby ? range(rng, 24, 58) : range(rng, 34, 95)
     });
   }
   return centers;
 }
 
-function featurePlacement(rng, index, showcaseCount, centers, surfaceSize, heightAt, exclusionZones) {
+function featurePlacement(rng, index, showcaseCount, centers, surfaceSize, heightAt, exclusionZones, placementFilter) {
   if (!centers.length) return null;
   let x;
   let z;
@@ -389,6 +434,7 @@ function featurePlacement(rng, index, showcaseCount, centers, surfaceSize, heigh
   if (Math.hypot(x, z) < 17) return null;
   if (insideExclusionZone(x, z, exclusionZones, 4)) return null;
   const y = heightAt(x, z);
+  if (placementFilter && !placementFilter(x, z, y)) return null;
   const slope = Math.max(
     Math.abs(heightAt(x + 2.5, z) - y),
     Math.abs(heightAt(x, z + 2.5) - y)
@@ -711,8 +757,8 @@ function buildFloatingLeaves({ group, rng, geometries, materials }) {
   return { collisionRadius: 0.85, estimatedHeight: height + 3, minScale: 0.72, maxScale: 1.35, animationKind: "float", animated: true };
 }
 
-function addGroundCover(root, rng, profile, resources, centers, heightAt, surfaceSize, exclusionZones) {
-  const count = intRange(rng, profile.groundCover[0], profile.groundCover[1]);
+function addGroundCover(root, rng, countRange, resources, centers, heightAt, surfaceSize, exclusionZones) {
+  const count = intRange(rng, countRange[0], countRange[1]);
   if (!count) {
     root.add(new THREE.Group());
     return 0;
@@ -753,8 +799,8 @@ function addGroundCover(root, rng, profile, resources, centers, heightAt, surfac
   return count;
 }
 
-function addBioluminescentDots(root, rng, profile, resources, centers, heightAt, surfaceSize, exclusionZones) {
-  const count = intRange(rng, profile.glowDots[0], profile.glowDots[1]);
+function addBioluminescentDots(root, rng, countRange, resources, centers, heightAt, surfaceSize, exclusionZones) {
+  const count = intRange(rng, countRange[0], countRange[1]);
   if (!count) {
     root.add(new THREE.Group());
     return;
@@ -798,7 +844,7 @@ function insideExclusionZone(x, z, zones, padding = 0) {
   return zones.some((zone) => Math.hypot(x - zone.x, z - zone.z) < zone.radius + padding);
 }
 
-function generateFloraData(planet, archetype, rng, specimen, scale, index) {
+function generateFloraData(planet, archetype, rng, specimen, scale, index, fieldKey) {
   const rarity = pick(rng, RARITIES);
   const name = `${pick(rng, NAME_PREFIXES)} ${pick(rng, archetypeNamePool(archetype))}`;
   const glow = Math.round(range(rng, 18, 98));
@@ -806,7 +852,7 @@ function generateFloraData(planet, archetype, rng, specimen, scale, index) {
   const ecologicalRole = pick(rng, ECOLOGICAL_ROLES);
   const detail = pick(rng, SCAN_DETAILS);
   return {
-    id: `${planet.seed}:flora:${index}`,
+    id: `${planet.seed}:flora:${fieldKey}:${index}`,
     name,
     archetype,
     rarity,
